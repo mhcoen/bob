@@ -81,6 +81,7 @@ def _is_claude_cmd(cmd) -> bool:
 def _fake_subprocess_run(*args, **kwargs):
     """Return a fake CompletedProcess that mimics claude -p output.
 
+    Handle the subscription status probe separately from model output.
     Returns ``"[]"`` on stdout for claude — a minimal valid JSON response
     that all callers handle gracefully via their fallback/parse-error
     paths. Short-circuits appshot to a not-found exit so tests don't
@@ -91,6 +92,12 @@ def _fake_subprocess_run(*args, **kwargs):
     if isinstance(cmd, (list, tuple)) and cmd:
         head = cmd[0]
         base = head.rsplit("/", 1)[-1] if isinstance(head, str) else ""
+        if base == "claude" and tuple(cmd[1:]) == ("auth", "status", "--json"):
+            status = (
+                '{"loggedIn":true,"authMethod":"claude.ai",'
+                '"apiProvider":"firstParty","subscriptionType":"max"}'
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=status, stderr="")
         if base in ("claude", "codex"):
             return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="[]", stderr="")
         if base == "appshot":

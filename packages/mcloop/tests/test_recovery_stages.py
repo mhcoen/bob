@@ -409,8 +409,8 @@ def test_http_deadline_kills_stalled_worker_without_exposing_credentials(monkeyp
     )
     with pytest.raises(TimeoutError, match="deadline"):
         exchange(request, 1000, timeout=0.1)
-    assert len(commands) == 1
-    assert all("private" not in argument for argument in commands[0])
+    # Even a Python installed under /private/tmp must pass no request data on argv.
+    assert commands == [[sys.executable, "-m", "mcloop.review_http"]]
 
 
 def test_invalid_cached_review_is_replaced_by_fresh_valid_review(project):

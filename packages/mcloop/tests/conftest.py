@@ -23,6 +23,13 @@ if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
 
+@pytest.fixture(autouse=True)
+def _git_email_fallback(monkeypatch):
+    """Let Git initialize test projects with an empty HOME and no global config."""
+    # Git prefers explicit repository and author/committer settings over EMAIL.
+    monkeypatch.setenv("EMAIL", "mcloop-tests@example.invalid")
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     if os.environ.get("MCLOOP_INTEGRATION"):
         return
