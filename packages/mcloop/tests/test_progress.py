@@ -168,6 +168,7 @@ def test_direct_runner_reports_during_silence_and_continuous_output(
     monkeypatch.setattr(runner.queue, "Queue", FakeQueue)
     monkeypatch.setattr(runner, "_interrupted", False)
     with (
+        patch("mcloop.runner.billing", create=True, client_command=lambda cmd, env: cmd),
         patch.object(runner.threading, "Thread"),
         patch.object(runner.subprocess, "Popen") as spawn,
     ):

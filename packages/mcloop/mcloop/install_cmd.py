@@ -35,6 +35,8 @@ def _print_file_diff(
 
 def _cmd_install(project_dir: Path, *, dry_run: bool = False) -> None:
     """Install mcloop into the project directory."""
+    from orchestra.adapters._subprocess import base_session_env
+
     claude_path = shutil.which("claude")
     if not claude_path:
         print(
@@ -51,6 +53,7 @@ def _cmd_install(project_dir: Path, *, dry_run: bool = False) -> None:
     try:
         result = subprocess.run(
             [claude_path, "--version"],
+            env=base_session_env({}, "claude"),
             capture_output=True,
             text=True,
             timeout=10,
@@ -275,8 +278,8 @@ def _setup_env_security() -> tuple[str, str]:
         "\n  mcloop passes only essential variables (PATH, HOME, TERM, etc.)"
         "\n  to CLI subprocesses. API keys, cloud credentials, and tokens"
         "\n  are excluded by default, so the CLI uses your subscription."
-        '\n  To use API billing instead, set "billing": "api" in config.'
-        "\n  mcloop will pass the appropriate key for the active CLI."
+        "\n  For one run, put --api-for-run openai or --api-for-run anthropic first."
+        '\n  To save a default, set "billing" per provider in your user config.'
         f"\n  Config: {_MCLOOP_CONFIG}\n"
     )
     config = _load_mcloop_config()

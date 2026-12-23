@@ -11,6 +11,7 @@ from mcloop import runner
 
 @pytest.fixture(autouse=True)
 def _reset_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("orchestra.billing.verify_login", lambda *args: None)
     runner._reset_subscription_preflight_for_tests()
     monkeypatch.setattr("mcloop.install_cmd._load_mcloop_config", lambda: {})
 
@@ -140,7 +141,7 @@ def test_subscription_preflight_rejects_error_result(
 @pytest.mark.parametrize(
     ("cli", "model", "env_extra", "config"),
     [
-        ("codex", "gpt-5.4", {"OPENAI_API_KEY": "sk-test"}, {"billing": "api"}),
+        ("codex", "gpt-5.4", {"CODEX_API_KEY": "sk-test"}, {"billing": "api"}),
         ("claude", "opus", {"ANTHROPIC_API_KEY": "sk-test"}, {"billing": "api"}),
         (
             "claude",
@@ -219,6 +220,10 @@ def test_codex_subscription_preflight_accepts_exit_zero_and_caches(
         calls += 1
         assert args[0] == [
             "codex",
+            "-c",
+            'model_provider="openai"',
+            "-c",
+            'forced_login_method="chatgpt"',
             "--ask-for-approval",
             "never",
             "--sandbox",

@@ -271,6 +271,7 @@ class TestReconcilePending:
 class TestSonnetFallbackEnvStripping:
     """Test that Sonnet fallback strips ANTHROPIC_API_KEY from env."""
 
+    @patch("orchestra.billing.verify_login", lambda *args: None)
     def test_sonnet_subprocess_strips_api_key(self):
         from mcloop.claude_md_check import _call_sonnet_fallback
 

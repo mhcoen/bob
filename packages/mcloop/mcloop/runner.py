@@ -17,6 +17,10 @@ from pathlib import Path
 
 from bob_tools.models import FABLE_MODEL, resolve_claude_model
 from bob_tools.timing import approval_waiting, observe_approvals
+from orchestra import billing
+from orchestra.adapters._subprocess import apply_provider_env as _apply_provider_env
+from orchestra.adapters._subprocess import base_session_env
+from orchestra.adapters._subprocess import provider_for_model as _provider_for_model
 
 from mcloop.progress import SessionProgress
 from mcloop.prompts import (
@@ -89,53 +93,6 @@ class SubscriptionPreflightError(RuntimeError):
 
 INVESTIGATION_TOOLS = "Edit,Write,Bash,Read,Glob,Grep,WebFetch,WebSearch"
 
-# Minimal set of environment variables passed to CLI subprocesses.
-# Everything else (API keys, cloud credentials, tokens) is excluded.
-_PASSTHROUGH_VARS = frozenset(
-    {
-        "PATH",
-        "HOME",
-        "TERM",
-        "LANG",
-        "LC_ALL",
-        "TMPDIR",
-        "USER",
-        "LOGNAME",
-        "SHELL",
-        "XDG_CACHE_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "COLORTERM",
-        "FORCE_COLOR",
-        "NO_COLOR",
-        "RTK_DB_PATH",
-        "RTK_TEE",
-        "RTK_TEE_DIR",
-        # Standard proxy environment. Not a credential in the excluded
-        # sense: in a proxied environment (a sandboxed agent session, a
-        # corporate network) the child CLI has NO network at all without
-        # these, and every call surfaces as an opaque ConnectionRefused
-        # after retries. Hosts that need no proxy simply ignore them.
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "no_proxy",
-        "all_proxy",
-    }
-)
-
-
-# Map from CLI name to the environment variable that controls
-# whether the CLI bills via API key or subscription.
-_BILLING_KEY = {
-    "claude": "ANTHROPIC_API_KEY",
-    "codex": "OPENAI_API_KEY",
-}
-
-
 _KNOWN_MODELS = {
     "claude": frozenset(
         {
@@ -191,19 +148,6 @@ _KNOWN_MODELS = {
     ),
 }
 
-# Map short third-party model aliases to their OpenRouter provider
-# prefix.  Used by _build_command so a user can write
-# ``--model deepseek-v4-pro`` and still get the right provider env
-# vars without typing the full ``deepseek/deepseek-v4-pro`` slug.
-_MODEL_PROVIDERS = {
-    "deepseek-v4-pro": "deepseek",
-    "deepseek-v4-flash": "deepseek",
-    "kimi-k3": "moonshotai",
-    "kimi-k2.7-code": "moonshotai",
-    "kimi-k2.6": "moonshotai",
-}
-
-_THIRD_PARTY_PREFIXES = ("deepseek/", "moonshotai/", "openai/", "z-ai/")
 _SUBSCRIPTION_PREFLIGHT_OK = False
 _SUBSCRIPTION_PREFLIGHT_OK_KEYS: set[tuple[str, str | None]] = set()
 
@@ -218,117 +162,13 @@ def warn_unknown_model(cli: str, model: str) -> None:
         )
 
 
-_DEFAULT_PROVIDER_BASE_URL = "https://openrouter.ai/api"
-
-
-def _provider_for_model(model: str) -> str | None:
-    """Return third-party provider name for *model*, or None.
-
-    Recognizes both fully-qualified slugs (``deepseek/deepseek-v4-pro``)
-    and the short aliases listed in :data:`_MODEL_PROVIDERS`.
-    """
-    if not model:
-        return None
-    if model in _MODEL_PROVIDERS:
-        return _MODEL_PROVIDERS[model]
-    for prefix in _THIRD_PARTY_PREFIXES:
-        if model.startswith(prefix):
-            return prefix.rstrip("/")
-    return None
-
-
-def _provider_model_slug(model: str) -> str:
-    """Expand a short alias (``kimi-k3``) to its provider slug."""
-    provider = _MODEL_PROVIDERS.get(model)
-    if provider and not model.startswith(provider + "/"):
-        return f"{provider}/{model}"
-    return model
-
-
-def _apply_provider_env(
-    env: dict[str, str],
-    model: str,
-    executor: dict | None,
-) -> None:
-    """Mutate *env* with third-party provider variables for *model*.
-
-    No-op when *model* is empty or refers to a native Anthropic/Codex
-    model.  When triggered, sets ``ANTHROPIC_BASE_URL``, the model
-    routing variables (``ANTHROPIC_MODEL``, the
-    ``ANTHROPIC_DEFAULT_*_MODEL`` family, and
-    ``CLAUDE_CODE_SUBAGENT_MODEL``), the no-noise traffic toggle, and
-    ``ENABLE_TOOL_SEARCH``.  Reads the auth token from the env var
-    named in ``executor.auth_token_env`` (default
-    ``OPENROUTER_API_KEY``) and sets ``ANTHROPIC_API_KEY`` to empty
-    so the underlying CLI does not bill against the wrong account.
-    """
-    config = executor or {}
-    env_overrides = config.get("env_overrides") or {}
-    if not isinstance(env_overrides, dict):
-        env_overrides = {}
-    if _provider_for_model(model) is None:
-        for key, value in env_overrides.items():
-            env[str(key)] = str(value)
-        return
-    base_url = config.get("base_url") or _DEFAULT_PROVIDER_BASE_URL
-    auth_token_env = config.get("auth_token_env", "OPENROUTER_API_KEY")
-    auth_token = os.environ.get(auth_token_env, "")
-    use_slug_model = config.get("use_slug_model", True)
-    slug = _provider_model_slug(model) if use_slug_model else model
-    env["ANTHROPIC_BASE_URL"] = base_url
-    if auth_token:
-        env["ANTHROPIC_AUTH_TOKEN"] = auth_token
-    env["ANTHROPIC_API_KEY"] = ""
-    env["ANTHROPIC_MODEL"] = slug
-    env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = slug
-    env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = slug
-    env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = slug
-    env["CLAUDE_CODE_SUBAGENT_MODEL"] = slug
-    env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
-    # Load tool definitions upfront for endpoints without deferred-tool support.
-    env["ENABLE_TOOL_SEARCH"] = "false"
-    # Parity with orchestra's apply_provider_env: an isolated
-    # CLAUDE_CONFIG_DIR per provider prevents cross-contamination of
-    # conversation history, MCP configs, and permission state across
-    # providers. ``~`` is expanded here -- a raw env_overrides entry
-    # passes the tilde through verbatim, which the CLI treats as a
-    # literal directory name.
-    claude_config_dir = config.get("claude_config_dir")
-    if claude_config_dir:
-        env["CLAUDE_CONFIG_DIR"] = os.path.expanduser(str(claude_config_dir))
-    for key, value in env_overrides.items():
-        env[str(key)] = str(value)
-
-
 def _build_session_env(
     task_label: str = "",
     cli: str = "claude",
 ) -> dict[str, str]:
-    """Build a minimal environment for CLI subprocesses.
-
-    Includes only variables from _PASSTHROUGH_VARS. If the config
-    has '"billing": "api"', the appropriate API key for the active
-    CLI is also included so the CLI uses API credits instead of the
-    subscription. Credentials are excluded by default.
-    """
     from mcloop.install_cmd import _load_mcloop_config
 
-    env = {k: v for k, v in os.environ.items() if k in _PASSTHROUGH_VARS}
-    if task_label:
-        env["MCLOOP_TASK_LABEL"] = task_label
-    config = _load_mcloop_config()
-    billing = config.get("billing")
-    if billing == "api":
-        key_name = _BILLING_KEY.get(cli, "")
-        if key_name and key_name in os.environ:
-            env[key_name] = os.environ[key_name]
-    elif billing == "openrouter":
-        env["ANTHROPIC_BASE_URL"] = "https://openrouter.ai/api"
-        or_key = os.environ.get("OPENROUTER_API_KEY", "")
-        if or_key:
-            env["ANTHROPIC_AUTH_TOKEN"] = or_key
-        env["ANTHROPIC_API_KEY"] = ""
-    return env
+    return base_session_env(_load_mcloop_config(), cli, task_label)
 
 
 def _reset_subscription_preflight_for_tests() -> None:
@@ -346,11 +186,6 @@ def _subscription_preflight_required(
     """Return True when this session should probe subscription auth."""
     if cli not in {"claude", "codex"}:
         return False
-    from mcloop.install_cmd import _load_mcloop_config
-
-    billing = _load_mcloop_config().get("billing")
-    if billing in {"api", "openrouter"}:
-        return False
     if cli == "claude":
         if model and _provider_for_model(model) is not None:
             return False
@@ -358,7 +193,7 @@ def _subscription_preflight_required(
             return False
         if env.get("ANTHROPIC_BASE_URL") or env.get("ANTHROPIC_AUTH_TOKEN"):
             return False
-    if cli == "codex" and env.get("OPENAI_API_KEY"):
+    if cli == "codex" and env.get("CODEX_API_KEY"):
         return False
     return True
 
@@ -389,6 +224,11 @@ def ensure_subscription_preflight(
     if not _subscription_preflight_required(cli=cli, model=model, env=env):
         return
 
+    try:
+        billing.verify_login(cli, env, cwd)
+    except billing.BillingError as exc:
+        raise SubscriptionPreflightError(str(exc)) from exc
+
     if cli == "claude":
         display_name = "Claude Code"
         login_hint = "Run `claude /login` and retry mcloop."
@@ -413,7 +253,7 @@ def ensure_subscription_preflight(
         return
     try:
         result = subprocess.run(
-            cmd,
+            billing.client_command(cmd, env),
             cwd=cwd,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -942,7 +782,8 @@ def _prepare_session(
     executor_override: dict | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Return a session command and the env that must be used to run it."""
-    session_env = _build_session_env(task_label=task_label, cli=cli)
+    routed = cli == "claude" and _provider_for_model(model or "") is not None
+    session_env = _build_session_env(task_label=task_label, cli="provider" if routed else cli)
     if cli == "claude" and model:
         from mcloop.config import load_role_config
 
@@ -1037,6 +878,8 @@ def _run_session(
     if env is None:
         raise ValueError("_run_session requires an explicit env from _prepare_session")
     session_env = env
+    billing.verify_login(cmd[0], session_env, cwd)
+    cmd = billing.client_command(cmd, session_env)
     _last_output_lines.clear()
     global _active_process
     process = subprocess.Popen(
@@ -1090,6 +933,7 @@ def _run_session(
             f"rm -f {shlex.quote(str(pid_file))}",
         ],
         start_new_session=True,
+        env={"PATH": os.defpath},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -1124,7 +968,10 @@ def _run_session(
     t.start()
 
     session_start = time.monotonic()
+    from mcloop.display import report as display_status
+
     progress = SessionProgress(Path(cmd[0]).name, session_start)
+    display_status("session_started", actor=progress.label)
 
     # Cap output buffer to prevent unbounded memory growth.
     # A stuck claude session running checks in a loop can produce
@@ -1199,6 +1046,15 @@ def _run_session(
             return _assemble_output(), TIMEOUT_EXIT_CODE
         report = progress.report(time.monotonic(), waiting=waiting_description)
         if report:
+            display_status(
+                "waiting" if waiting_description else "heartbeat",
+                actor=progress.label,
+                output_age=(
+                    int(time.monotonic() - progress.last_output)
+                    if progress.last_output is not None
+                    else "none"
+                ),
+            )
             print(report, flush=True)
         try:
             line = line_q.get(
@@ -1456,14 +1312,40 @@ def _run_claude_subsession(
     ``_run_session``, the same way ``run_task`` does.
     """
     log_dir.mkdir(parents=True, exist_ok=True)
+    from mcloop import display
+
+    cli = display.operator.run["client"] if display.operator else "claude"
     cmd, session_env = _prepare_session(
-        "claude",
+        cli,
         prompt=prompt,
         model=model,
         allowed_tools=allowed_tools,
     )
+    if cli == "codex" and allowed_tools == "Read,Glob,Grep":
+        cmd[cmd.index("--sandbox") + 1] = "read-only"
     output, returncode = _run_session(cmd, project_dir, env=session_env)
     log_path = _write_log(log_dir, log_label, cmd, output, returncode)
+    if display.operator and returncode == 0:
+        if cli == "claude":
+            from orchestra.adapters._subprocess import extract_final_text
+
+            output = extract_final_text(output)
+        else:
+            for line in reversed(output.splitlines()):
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict) or event.get("type") != "item.completed":
+                    continue
+                item = event.get("item")
+                if (
+                    isinstance(item, dict)
+                    and item.get("type") == "agent_message"
+                    and isinstance(item.get("text"), str)
+                ):
+                    output = item["text"]
+                    break
     return RunResult(
         success=returncode == 0,
         output=output,

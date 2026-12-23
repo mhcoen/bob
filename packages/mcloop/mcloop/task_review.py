@@ -78,17 +78,37 @@ def load_policy(project_dir: Path) -> ReviewPolicy:
         raise ValueError("task_review.enabled must be boolean")
     if not enabled:
         return ReviewPolicy()
-    model = settings.get("model")
+    from mcloop import display
+
+    # The app cannot silently replace an explicitly configured reviewer.
+    native = None
+    if display.operator:
+        if any(key in settings for key in ("model", "base_url", "api_key_env", "backend")):
+            raise ValueError("This project specifies a reviewer. Use its configured CLI workflow.")
+        native = "codex" if display.operator.run["client"] == "claude" else "claude"
+    model = settings.get("model") if not native else native + "/subscription"
     if not isinstance(model, str) or not model.strip():
         raise ValueError("Set task_review.model in .mcloop/config.json for requirement review")
     names = settings.get("documents", ["SPEC.md", "SOFTWARE_DESIGN.md"])
     if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
         raise ValueError("task_review.documents must be a nonempty list of relative file paths")
     documents = tuple((name, _read_file(project_dir, name)) for name in names)
+    if native:
+        return ReviewPolicy(
+            True,
+            model,
+            "subscription://" + native,
+            "",
+            documents,
+            tuple(configuration),
+            settings.get("max_input_bytes", MAX_INPUT_BYTES),
+        )
     base_url = settings.get("base_url", "https://openrouter.ai/api/v1")
     key_env = settings.get("api_key_env", "OPENROUTER_API_KEY")
     if not isinstance(base_url, str) or not base_url.startswith(("https://", "http://localhost:")):
         raise ValueError("task_review.base_url must use HTTPS or localhost HTTP")
+    if isinstance(key_env, str):
+        check_review_billing(model, base_url, key_env)
     if not isinstance(key_env, str) or not os.environ.get(key_env):
         raise ValueError(f"Task review requires the environment variable {key_env}")
     return ReviewPolicy(
@@ -100,6 +120,14 @@ def load_policy(project_dir: Path) -> ReviewPolicy:
         tuple(configuration),
         settings.get("max_input_bytes", MAX_INPUT_BYTES),
     )
+
+
+def check_review_billing(model: str, base_url: str, key_env: str) -> None:
+    from orchestra.billing import check_routed_model
+
+    from mcloop.install_cmd import _load_mcloop_config
+
+    check_routed_model(_load_mcloop_config(), model, base_url, key_env)
 
 
 def _review_settings(path: Path) -> dict:
@@ -262,7 +290,10 @@ def _compact_uncited_logs(root: Path, changed: dict, ranges: dict) -> None:
 
 
 def _reference(
-    root: Path, reference: str, documents: dict[str, str], design: bool,
+    root: Path,
+    reference: str,
+    documents: dict[str, str],
+    design: bool,
     resolutions: dict | None = None,
 ) -> dict:
     name = filename(reference)
@@ -540,6 +571,46 @@ class ReviewResponseError(ValueError):
         self.provider_status = error.get("code") if isinstance(error, dict) else None
 
 
+def _subscription_review(policy: ReviewPolicy, packet: dict, limit: int) -> str:
+    import tempfile
+
+    from orchestra.spine import InvocationRequest
+
+    from mcloop import display
+    from mcloop.reviewer import _build_adapter
+
+    client = policy.base_url.removeprefix("subscription://")
+    if (
+        not display.operator
+        or client not in {"codex", "claude"}
+        or client == display.operator.run["client"]
+    ):
+        raise ValueError("Independent subscription reviewer unavailable")
+    adapter = _build_adapter("claude_code" if client == "claude" else client, "")
+    with tempfile.TemporaryDirectory(prefix="bob-review-") as folder:
+        request = InvocationRequest(
+            state_id="task_review",
+            attempt=1,
+            actor_binding={"kind": "model"},
+            reads={},
+            external_inputs={"project_dir": folder, "log_dir": folder, "task_label": "review"},
+            prompt_artifact=SYSTEM_PROMPT + "\n\n" + packet_text(packet),
+            schema=None,
+            backing_options={},
+            timeout_ms=RECOVERY.request_seconds * 1000,
+        )
+        response = adapter.invoke(adapter.prepare(request))
+    raw = response.get("output")
+    if (
+        response.get("fields", {}).get("exit_code") != 0
+        or not isinstance(raw, str)
+        or not raw.strip()
+        or len(raw.encode()) > limit
+    ):
+        raise ValueError("No complete subscription review. The task remains unverified.")
+    return raw
+
+
 @timed("review")
 def _request_review(
     policy: ReviewPolicy, packet: dict, *, max_output_tokens: int = MAX_OUTPUT_TOKENS
@@ -547,6 +618,9 @@ def _request_review(
     if max_output_tokens not in (MAX_OUTPUT_TOKENS, RETRY_OUTPUT_TOKENS):
         raise ValueError("Unsupported task review response budget")
     response_limit = MAX_RESPONSE_BYTES * (max_output_tokens // MAX_OUTPUT_TOKENS)
+    if policy.base_url.startswith("subscription://"):
+        return _subscription_review(policy, packet, response_limit)
+    check_review_billing(policy.model, policy.base_url, policy.api_key_env)
     payload = {
         "model": policy.model,
         "messages": [
@@ -692,7 +766,8 @@ def _input_changes(before: dict, after: dict) -> list[str]:
             continue
         if isinstance(old, dict) and isinstance(new, dict):
             changes.extend(
-                f"{section}/{key}" for key in sorted(old.keys() | new.keys())
+                f"{section}/{key}"
+                for key in sorted(old.keys() | new.keys())
                 if old.get(key) != new.get(key)
             )
         else:
@@ -816,6 +891,9 @@ def review_task(
 ) -> TaskReview:
     if not policy.enabled:
         return TaskReview(True, "Requirement review disabled")
+    from mcloop.display import report
+
+    report("review_started", model=policy.model)
     started = time.monotonic()
     stage_started = started
     phase = "evidence"

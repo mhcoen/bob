@@ -20,6 +20,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from orchestra import billing
+from orchestra.adapters._subprocess import build_session_env
+
 from mcloop.formatting import strip_code_fences
 
 
@@ -150,6 +153,7 @@ def _load_update_config() -> dict | None:
         block = data.get("reviewer") if isinstance(data.get("reviewer"), dict) else None
     if block is None:
         return None
+    billing.check_routed_model(data, block.get("model") or "", block.get("base_url") or "")
     api_key = os.environ.get("OPENROUTER_API_KEY", "")
     if not api_key:
         return None
@@ -229,14 +233,11 @@ def _call_deepseek(config: dict, diff_text: str) -> str | None:
 def _call_sonnet_fallback(diff_text: str, model: str = "sonnet") -> str | None:
     """Call Claude via ``claude -p`` subprocess as fallback.
 
-    *model* is the value passed to ``--model``.  Defaults to
-    ``"sonnet"`` so callsites without a configured override behave
-    exactly as before.  Strips ANTHROPIC_API_KEY from the environment
-    so the subprocess bills against the Max subscription, not API
-    credits.
+    Use the same billing policy as the main task.
     """
     prompt = f"{_SUMMARY_SYSTEM_PROMPT}\n\n{diff_text}"
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    env = build_session_env(cli="claude", model=model, executor_config={})
+    billing.verify_login("claude", env)
     try:
         result = subprocess.run(
             ["claude", "-p", "--model", model, prompt],

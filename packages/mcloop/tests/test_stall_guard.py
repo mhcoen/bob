@@ -147,6 +147,7 @@ def _run_with_stream(lines: list[str], tmp_path: Path, killpg: MagicMock):
     main_proc = _FakeProc(lines)
     watchdog = MagicMock()
     with (
+        patch("mcloop.runner.billing", create=True, client_command=lambda cmd, env: cmd),
         patch("mcloop.runner.subprocess.Popen", side_effect=[main_proc, watchdog]),
         patch("mcloop.runner.os.getpgid", return_value=4321),
         patch("mcloop.runner.os.killpg", killpg),

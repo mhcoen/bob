@@ -102,6 +102,7 @@ def test_run_session_rejects_missing_env(tmp_path):
 
 @pytest.mark.parametrize("model", ["z-ai/glm-5.3", "z-ai/glm-5.3-flash", "openai/gpt-5.6-luna"])
 def test_prepare_session_routes_model_through_openrouter(monkeypatch, model):
+    monkeypatch.setattr("orchestra.billing._run_provider", "openai")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-glm-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unrelated-anthropic-key")
     with patch("mcloop.install_cmd._load_mcloop_config", return_value={}):
@@ -1866,7 +1867,7 @@ def test_build_session_env_api_billing_claude(monkeypatch):
 
 
 def test_build_session_env_api_billing_codex(monkeypatch):
-    """OPENAI_API_KEY included when billing is api and cli is codex."""
+    """Codex exec receives its documented per-run API variable."""
     from mcloop.runner import _build_session_env
 
     monkeypatch.setenv("PATH", "/usr/bin")
@@ -1874,19 +1875,16 @@ def test_build_session_env_api_billing_codex(monkeypatch):
     config = {"billing": "api"}
     with patch("mcloop.install_cmd._load_mcloop_config", return_value=config):
         env = _build_session_env(cli="codex")
-    assert env["OPENAI_API_KEY"] == "sk-oai-456"
+    assert env["CODEX_API_KEY"] == "sk-oai-456"
+    assert "OPENAI_API_KEY" not in env
 
 
 def test_build_session_env_api_billing_wrong_key(monkeypatch):
-    """OPENAI_API_KEY NOT included when billing is api but cli is claude."""
-    from mcloop.runner import _build_session_env
-
-    monkeypatch.setenv("PATH", "/usr/bin")
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-oai-456")
-    config = {"billing": "api"}
-    with patch("mcloop.install_cmd._load_mcloop_config", return_value=config):
-        env = _build_session_env(cli="claude")
-    assert "OPENAI_API_KEY" not in env
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    with patch("mcloop.install_cmd._load_mcloop_config", return_value={"billing": "api"}):
+        with pytest.raises(ValueError, match="Missing ANTHROPIC_API_KEY"):
+            runner._build_session_env(cli="claude")
 
 
 def test_build_session_env_openrouter_billing(monkeypatch):
@@ -1904,33 +1902,17 @@ def test_build_session_env_openrouter_billing(monkeypatch):
 
 
 def test_build_session_env_openrouter_billing_no_key(monkeypatch):
-    """openrouter billing without OPENROUTER_API_KEY still sets URL and empty key."""
-    from mcloop.runner import _build_session_env
-
-    monkeypatch.setenv("PATH", "/usr/bin")
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    config = {"billing": "openrouter"}
-    with patch("mcloop.install_cmd._load_mcloop_config", return_value=config):
-        env = _build_session_env(cli="claude")
-    assert env["ANTHROPIC_BASE_URL"] == "https://openrouter.ai/api"
-    assert "ANTHROPIC_AUTH_TOKEN" not in env
-    assert env["ANTHROPIC_API_KEY"] == ""
+    with patch("mcloop.install_cmd._load_mcloop_config", return_value={"billing": "openrouter"}):
+        with pytest.raises(ValueError, match="Missing OPENROUTER_API_KEY"):
+            runner._build_session_env(cli="claude")
 
 
 def test_build_session_env_openrouter_billing_codex(monkeypatch):
-    """openrouter billing with codex cli still sets BASE_URL and empty API_KEY."""
-    from mcloop.runner import _build_session_env
-
-    monkeypatch.setenv("PATH", "/usr/bin")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-789")
-    config = {"billing": "openrouter"}
-    with patch("mcloop.install_cmd._load_mcloop_config", return_value=config):
-        env = _build_session_env(cli="codex")
-    assert env["ANTHROPIC_BASE_URL"] == "https://openrouter.ai/api"
-    assert env["ANTHROPIC_AUTH_TOKEN"] == "sk-or-789"
-    assert env["ANTHROPIC_API_KEY"] == ""
-    # codex-specific key should NOT be set (openrouter doesn't use it)
-    assert "OPENAI_API_KEY" not in env
+    monkeypatch.setenv("OPENROUTER_API_KEY", "dummy")
+    with patch("mcloop.install_cmd._load_mcloop_config", return_value={"billing": "openrouter"}):
+        with pytest.raises(ValueError, match="OpenRouter"):
+            runner._build_session_env(cli="codex")
 
 
 def test_chain_kimi_executor_env(monkeypatch):

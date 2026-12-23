@@ -135,8 +135,8 @@ def test_run_review_success():
     request = ReviewRequest("abc", "diff", "desc", "1", "task")
     config = {
         "api_key": "sk-test",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "base_url": "https://review.example.invalid/v1",
+        "model": "sample-reviewer",
     }
 
     with patch("mcloop.reviewer.urllib.request.urlopen", return_value=mock_resp):
@@ -159,8 +159,8 @@ def test_run_review_with_code_fences():
     request = ReviewRequest("abc", "diff", "desc", "1", "task")
     config = {
         "api_key": "sk-test",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "base_url": "https://review.example.invalid/v1",
+        "model": "sample-reviewer",
     }
 
     with patch("mcloop.reviewer.urllib.request.urlopen", return_value=mock_resp):
@@ -173,8 +173,8 @@ def test_run_review_http_error():
     request = ReviewRequest("abc", "diff", "desc", "1", "task")
     config = {
         "api_key": "sk-test",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "base_url": "https://review.example.invalid/v1",
+        "model": "sample-reviewer",
     }
 
     with patch(
@@ -193,8 +193,8 @@ def test_run_review_bad_json_response():
     request = ReviewRequest("abc", "diff", "desc", "1", "task")
     config = {
         "api_key": "sk-test",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "base_url": "https://review.example.invalid/v1",
+        "model": "sample-reviewer",
     }
 
     with patch("mcloop.reviewer.urllib.request.urlopen", return_value=mock_resp):
@@ -214,8 +214,8 @@ def test_run_review_non_list_response():
     request = ReviewRequest("abc", "diff", "desc", "1", "task")
     config = {
         "api_key": "sk-test",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "base_url": "https://review.example.invalid/v1",
+        "model": "sample-reviewer",
     }
 
     with patch("mcloop.reviewer.urllib.request.urlopen", return_value=mock_resp):
@@ -234,8 +234,8 @@ def test_run_review_none_message_typeerror():
     request = ReviewRequest("abc", "diff", "desc", "1", "task")
     config = {
         "api_key": "sk-test",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "base_url": "https://review.example.invalid/v1",
+        "model": "sample-reviewer",
     }
 
     with patch("mcloop.reviewer.urllib.request.urlopen", return_value=mock_resp):
@@ -293,8 +293,8 @@ def test_run_review_malformed_response_shape(body):
     request = ReviewRequest("abc", "diff", "desc", "1", "task")
     config = {
         "api_key": "sk-test",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "base_url": "https://review.example.invalid/v1",
+        "model": "sample-reviewer",
     }
 
     with patch("mcloop.reviewer.urllib.request.urlopen", return_value=mock_resp):
@@ -331,8 +331,8 @@ def test_run_review_custom_base_url_and_model():
 
 _FAKE_CONFIG = {
     "api_key": "sk-test",
-    "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4o-mini",
+    "base_url": "https://review.example.invalid/v1",
+    "model": "sample-reviewer",
 }
 
 
@@ -922,3 +922,14 @@ def test_live_run_review_via_claude_code(tmp_path):
     }
     result = run_review(request, config)
     assert isinstance(result, list)
+
+
+def test_rest_review_needs_explicit_billing_before_post(monkeypatch):
+    from orchestra.billing import BillingError
+
+    monkeypatch.setattr("mcloop.install_cmd._load_mcloop_config", lambda: {})
+    config = dict(_FAKE_CONFIG, base_url="https://api.openai.com/v1")
+    with patch("mcloop.reviewer.urllib.request.urlopen") as post:
+        with pytest.raises(BillingError):
+            run_review(ReviewRequest("abc", "diff", "desc", "1", "task"), config)
+        post.assert_not_called()

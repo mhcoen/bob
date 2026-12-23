@@ -185,6 +185,11 @@ def _run_review_via_rest(request: ReviewRequest, config: dict) -> list[ReviewFin
         return []
     model = config.get("model", "")
 
+    from orchestra.billing import check_routed_model
+
+    from mcloop.install_cmd import _load_mcloop_config
+
+    check_routed_model(_load_mcloop_config(), model, base_url)
     user_msg = _build_user_message(request)
 
     payload = {
