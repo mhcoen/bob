@@ -335,6 +335,42 @@ to see a correct edit accepted, misleading passing tests rejected, and an
 interrupted commit reconciled without repeating the edit. The default walkthrough
 uses deterministic editors and makes no model calls.
 
+## Choosing how to pay for model access
+
+McLoop, Orchestra and Duplo default to subscription access for native OpenAI
+and Anthropic calls. Bob checks the CLI login before sending a subscription
+request. A failed check stops that route. Putting keys in your shell does
+not opt you into API billing.
+
+To authorize one provider for one command, put `--api-for-run openai` or
+`--api-for-run anthropic` first, before the subcommand or other options.
+For example, `mcloop --api-for-run openai --cli codex` allows paid OpenAI
+calls throughout that command, including retries. The choice ends when the
+command exits. Separate processes and resumed commands need their own
+authorization. The flag does not set a spending cap.
+
+To save a default, merge a `billing` entry into your **user** file
+`~/.mcloop/config.json`. This example authorizes OpenAI API use by default
+and keeps Anthropic on a subscription.
+
+```json
+{"billing": {"openai": "api", "anthropic": "subscription"}}
+```
+
+An omitted provider defaults to subscription. The older `"billing": "api"`
+setting authorizes both providers. A project file cannot grant this permission.
+Keep keys out of config files. For paid Codex runs Bob uses `CODEX_API_KEY`,
+or maps `OPENAI_API_KEY` to that name if needed. Paid Claude Code runs use
+`ANTHROPIC_API_KEY`. Missing credentials stop the selected route. Use API mode
+only with trusted projects and tools that can safely handle the credential.
+
+Explicitly routed third-party models such as Kimi and DeepSeek use their own
+configured provider credentials. OpenAI and Anthropic models identified by
+provider slugs through an intermediary require authorization for the named
+provider. An authorization allows the configured route to spend credits.
+It does not change account-level overage settings or enable the separate
+simulated Bob pilot.
+
 ## Subscribe
 
 Subscribe at

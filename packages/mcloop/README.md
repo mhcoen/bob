@@ -1442,12 +1442,9 @@ the reviewer config:
   (OpenRouter, a direct provider API, Ollama). Requires `base_url`
   in the config and `OPENROUTER_API_KEY` in the environment. Bills
   per token through whichever endpoint you point it at.
-- `claude_code`: routes the same prompt through the user's existing
-  Claude Code subscription via the orchestra ClaudeCodeTextAdapter.
-  No API token in the environment, no per-token billing for review.
-- `codex`: routes through the user's ChatGPT subscription via the
-  orchestra CodexTextAdapter. Same subscription billing story as
-  claude_code.
+- `claude_code` and `codex` use the Orchestra text adapters. They follow
+  the [session billing choice](#session-environment). A separately launched
+  background reviewer reads the saved user default.
 
 Findings are written to `.mcloop/reviews/` as JSON. At the start of
 each loop iteration, McLoop collects any completed reviews. Low- and
@@ -1833,12 +1830,39 @@ If you approved any commands via Telegram during the run, McLoop suggests
 adding them to your allowlist in the format used by `settings.json`. Dangerous
 commands (like `rm`, `sudo`, `chmod`) are never suggested even if approved.
 
+## Phase acceptance
+
+A phase needs an executed check or an explicit human decision on its own
+tasks. McLoop matches evidence to the phase, task ID, instructions and
+current checkbox. A checked box from a previous run alone provides no
+proof. On resume, add or rerun an applicable check if proof is missing.
+A final read-only observation or waiver without evidence stays pending.
+
+Place checks on individual tasks. A parent closes automatically when its
+children finish. For a window check, declare the expected result in the plan.
+
+```markdown
+- [ ] T-000001: [AUTO:window_exists] Recorder [expect: present]
+- [ ] T-000002: [USER] Reopen the recording and confirm that all 12 seconds play.
+```
+
+Use `[expect: absent]` for a running process with zero windows. If inspection
+fails or the expectation is missing, the task remains open. Name-based
+checks test window presence only. Use a dedicated command for build-specific
+assertions. Launching, clicking, capturing an image and collecting text are
+observations. For a browser text observation, supply the URL on the step.
+A command check needs a successful exit and a complete, passing result
+if it emits a structured `checks` report. A human check requires an
+observation and an explicit yes.
+
 ## Visual verification
 
-McLoop includes `bin/appshot`, a utility for capturing deterministic
-screenshots of macOS app windows. Use it to verify that GUI applications
-built by McLoop render correctly. It works with any app that puts a
-window on screen: Swift, Electron, Qt, Java, React Native, anything.
+Use bin/appshot to capture one isolated macOS window for inspection.
+With --launch, the owner PID and executable must match the new process.
+Name-only capture is diagnostic. Ambiguous windows, a changed window
+identity or a failed capture leave the destination untouched. There is
+no fallback to a desktop rectangle. The helper requires Swift and
+macOS Screen Recording permission.
 
 ```bash
 bin/appshot "AppName" screenshot.png
@@ -1936,55 +1960,22 @@ rewritten through the proxy.
 
 ## Session environment
 
-mcloop runs each CLI session (Claude Code or Codex) with a minimal
-environment. Only essential variables are passed through: PATH, HOME,
-TERM, LANG, and a few others needed for tools and terminal rendering.
-API keys, cloud credentials, tokens, and other secrets are excluded
-by default. This prevents the agent from accidentally using API
-credits instead of a subscription, and prevents credential leakage
-to commands the agent runs.
+McLoop starts each model client with an allowlist for essential paths,
+terminal, locale and proxy settings. It omits provider keys by default and
+checks the native client's login before a subscription call. A failed check
+stops that route. Merely exporting a key never enables API billing.
 
-If your project needs additional environment variables (for example,
-a database URL or a custom tool path), add them to `env_passthrough`
-in `~/.mcloop/config.json`:
+See [Bob's billing choices](../../README.md#choosing-how-to-pay-for-model-access)
+for the shared user configuration. Put `--api-for-run openai` or
+`--api-for-run anthropic` first to authorize that provider for a single
+command, including retries. The choice does not persist.
 
-```json
-{
-  "env_passthrough": ["DATABASE_URL", "CUSTOM_TOOL_PATH"]
-}
-```
-
-Variables listed in `env_passthrough` are copied from your shell
-into each CLI session alongside the built-in allowlist. Credentials
-like `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `AWS_SECRET_ACCESS_KEY`
-are still excluded regardless of `env_passthrough`.
-
-By default, the CLI uses your subscription. To use API billing
-instead, set `"billing": "api"` in `~/.mcloop/config.json`:
-
-```json
-{
-  "billing": "api"
-}
-```
-
-mcloop automatically passes the appropriate API key for the active
-CLI: `ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` for
-Codex. No other credentials are passed through.
-
-To route sessions through [OpenRouter](https://openrouter.ai), set
-`"billing": "openrouter"`:
-
-```json
-{
-  "billing": "openrouter"
-}
-```
-
-This sets `ANTHROPIC_BASE_URL` to OpenRouter's API, passes your
-`OPENROUTER_API_KEY` as `ANTHROPIC_AUTH_TOKEN`, and clears
-`ANTHROPIC_API_KEY`. The `OPENROUTER_API_KEY` environment variable
-must be set in your shell.
+The legacy `"billing": "openrouter"` setting uses Claude Code with
+`OPENROUTER_API_KEY` and the OpenRouter endpoint. Native Codex cannot use
+this setting. Use a per-provider choice to keep native Codex on subscription.
+For third-party endpoints, configure the provider's own token variable.
+Executor overrides support `ENABLE_TOOL_SEARCH`, `DISABLE_INTERLEAVED_THINKING`,
+`MAX_THINKING_TOKENS` and a third-party `CLAUDE_CONFIG_DIR`.
 
 ### CLI backend
 
@@ -2004,9 +1995,6 @@ adapter spells its policy explicitly as `--ask-for-approval never
 --sandbox workspace-write`; `codex_text` deliberately runs
 `--sandbox read-only`.) Claude Code sessions use PreToolUse hooks
 for permission control instead of an OS-level sandbox.
-
-Both backends default to subscription billing. Set `"billing": "api"`
-to use API credits instead.
 
 ### Model configuration
 
@@ -2194,7 +2182,6 @@ All keys in `~/.mcloop/config.json`:
   "model": "sonnet",
   "billing": "subscription",
   "batch": true,
-  "env_passthrough": [],
   "executor": {
     "model": "deepseek/deepseek-v4-pro",
     "provider": "deepseek",
@@ -2236,9 +2223,8 @@ for review.
 | `chain[].executor.base_url` | URL | OpenRouter default | Anthropic-compatible endpoint for this tier. Set to the direct-provider URL (e.g. `https://api.moonshot.ai/anthropic`) to bypass OpenRouter. |
 | `chain[].executor.env_overrides` | Object of string keys/values | `{}` | Environment overrides applied after standard provider routing variables. |
 | `chain[].executor.use_slug_model` | `true`, `false` | `true` | When `false`, export the raw model string instead of prepending a provider prefix. |
-| `billing` | `"subscription"`, `"api"`, `"openrouter"` | `"subscription"` | Billing mode. `"openrouter"` routes through OpenRouter. |
+| `billing` | Per-provider object or `"subscription"`, `"api"`, `"openrouter"` | `"subscription"` | User-level [session billing](#session-environment). |
 | `batch` | `true`, `false` | `true` | Whether `[BATCH]` tags are honored. Set `false` to run all subtasks individually. |
-| `env_passthrough` | Array of strings | `[]` | Extra environment variable names to pass through to CLI sessions. |
 | `executor.model` | Model string | Falls back to flat `model` | Model used for coding tasks. |
 | `executor.provider` | `"deepseek"`, `"moonshotai"`, `"openai"`, ... | None (Anthropic) | Third-party provider for the executor. Set when the model string indicates a non-Anthropic provider. |
 | `executor.base_url` | URL | `https://openrouter.ai/api` | Anthropic-compatible endpoint for the executor. |
