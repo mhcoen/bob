@@ -7,7 +7,7 @@ import pytest
 from bob_tools.json_state import read_json_object
 from plan_fixtures import canonical_plan_text
 
-from mcloop import completion, display, managed
+from mcloop import completion, delivery, display, managed
 from mcloop._planfile_compat import find_next, parse
 from mcloop.desktop import destination, fingerprint
 from mcloop.display import PublicationPaused
@@ -63,6 +63,129 @@ def test_delivery_releases_only_the_approved_plan(history):
                 work.guard_paths({"task"})
         assert plan.read_text().count("[x]") == 2
         assert command(root, "rev-parse", "HEAD~2").decode().strip() == revision
+
+
+@pytest.mark.parametrize("save", ["atomic", "in-place", "new", "delete", "plan", "staged"])
+def test_personal_save_after_last_guard_stops_delivery(history, save):
+    root, remote, base, session = history
+    session.folder = root.parent
+    session.run.update(id="race", before=base, branch="main", documents=["PLAN.md"], push=True)
+    plan = root / "PLAN.md"
+    plan.write_text(canonical_plan_text("# Plan\n\n- [ ] Edit task\n"))
+    approved = plan.read_bytes()
+    name = {"new": "new.txt", "plan": "PLAN.md"}.get(save, "task")
+    personal = b"my last-second save\n"
+    saved = []
+
+    def save_at_delivery(**fields):
+        session.run.update(fields)
+        if fields.get("install"):
+            target = root / name
+            if save == "atomic":
+                draft = root / "draft"
+                draft.write_bytes(personal)
+                draft.replace(target)
+            else:
+                target.write_bytes(personal)
+            if save == "staged":
+                command(root, "add", name)
+            saved.append(command(root, "ls-files", "--stage", "-z"))
+
+    session.publish = save_at_delivery
+    with Candidate(session, root) as work:
+        checklist = work.path / "PLAN.md"
+        if save == "delete":
+            (work.path / name).unlink()
+        else:
+            (work.path / name).write_text("assistant change\n")
+        with pytest.raises(RuntimeError, match="Preserved"):
+            work.complete("Edit task", parse(checklist), checklist)
+        assert (root / name).read_bytes() == personal
+        assert saved == [command(root, "ls-files", "--stage", "-z")]
+        assert plan.read_bytes() == (personal if name == "PLAN.md" else approved)
+        assert command(root, "rev-parse", "HEAD").decode().strip() == base
+        assert (
+            command(remote, "rev-parse", "main").decode().strip() == session.run["target"]["tip"]
+        )
+        assert not session.run.get("install")
+        assert not session.run.get("delivery")
+
+
+@pytest.mark.parametrize(
+    "save", ["before-move", "replace", "open-file", "stage-only", "during-rollback"]
+)
+def test_save_while_transferring_files(history, monkeypatch, save):
+    root, _, base, session = history
+    session.folder = root.parent
+    session.run.update(id="transfer", before=base, branch="main", documents=["PLAN.md"])
+    plan = root / "PLAN.md"
+    approved = canonical_plan_text("# Plan\n\n- [ ] Edit task\n").encode()
+    plan.write_bytes(approved)
+    source = root / "task"
+    personal = b"saved at handoff\n"
+    move = delivery._move
+    fired = False
+
+    def race(incoming, fd, leaf):
+        nonlocal fired
+        if incoming == "task" and save == "before-move" and not fired:
+            # The destination was just stat'ed. Replace it at the syscall boundary.
+            fired = True
+            draft = root / "draft"
+            draft.write_bytes(personal)
+            draft.replace(source)
+        if leaf == "task" and not fired:
+            fired = True
+            assert not source.exists()
+            assert b"[x]" in plan.read_bytes()
+            assert plan.stat().st_nlink == 1
+            if save == "open-file":
+                stream.write(personal)
+                stream.truncate()
+                stream.flush()
+            elif save == "stage-only":
+                source.write_bytes(personal)
+                command(root, "add", "task")
+                source.unlink()
+            else:
+                source.write_bytes(personal)
+                if save == "during-rollback":
+                    plan.write_bytes(b"personal plan\n")
+        move(incoming, fd, leaf)
+
+    monkeypatch.setattr(delivery, "_move", race)
+    with Candidate(session, root) as work, source.open("r+b") as stream:
+        checklist = work.path / "PLAN.md"
+        (work.path / "task").write_text("assistant change\n")
+        with pytest.raises(RuntimeError, match="Preserved|Git read-tree failed"):
+            work.complete("Edit task", parse(checklist), checklist)
+        assert fired
+        assert command(root, "rev-parse", "HEAD").decode().strip() == base
+        assert command(root, "show", ":task") == (personal if save == "stage-only" else b"after")
+        assert source.read_bytes() == (b"after" if save == "stage-only" else personal)
+        assert plan.read_bytes() == (b"personal plan\n" if save == "during-rollback" else approved)
+        assert not session.run.get("install")
+
+
+def test_failed_work_does_not_replace_personal_save(history, monkeypatch):
+    root, _, base, session = history
+    session.folder = root.parent
+    session.run.update(id="failed", before=base, branch="main", documents=[])
+    with Candidate(session, root) as work:
+        work.record.touch()
+        (work.path / "task").write_text("failed edit")
+        guard = work.guard_paths
+
+        def save(names):
+            guard(names)
+            (root / "task").write_bytes(b"personal")
+
+        monkeypatch.setattr(work, "guard_paths", save)
+        work.preserve()
+        assert not session.run["availableInCode"]
+        assert (root / "task").read_bytes() == b"personal"
+        assert (work.path / "task").read_text() == "failed edit"
+        assert not command(root, "diff", "--cached")
 
 
 def test_recovery_interrupted_after_ref_and_first_receipt_write(history, monkeypatch):

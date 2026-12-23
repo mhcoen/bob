@@ -11,16 +11,20 @@ from pathlib import Path
 from uuid import uuid4
 
 from mcloop import display
+from mcloop.delivery import deliver_files
 from mcloop.desktop import destination, environment, fingerprint, fix_options, git, load, store
 
 
-def command(root, *args, data=None):
+def command(root, *args, data=None, index=None):
+    env = environment()
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
     result = subprocess.run(
         ["/usr/bin/git", "--literal-pathspecs", *args],
         cwd=root,
         input=data if data is not None else b"",
         capture_output=True,
-        env=environment(),
+        env=env,
         timeout=90,
     )
     if result.returncode:
@@ -201,7 +205,8 @@ class Candidate:
         runtime.symlink_to(root / ".mcloop", target_is_directory=True)
         for name in self.included:
             shutil.copy2(root / name, path / name)
-        self.inputs = {name: (root / name).read_bytes() for name in self.included}
+        self.inputs = {name: (path / name).read_bytes() for name in self.included}
+        self.input_modes = {name: (path / name).stat().st_mode for name in self.included}
         from mcloop.main import _ensure_bugs_file
 
         _ensure_bugs_file(path / "BUGS.md")
@@ -251,18 +256,8 @@ class Candidate:
             names -= {"", "PLAN.md", "BUGS.md", *self.included}
             if names:
                 self.guard_paths(names)
-                patch = command(
-                    self.path,
-                    "diff",
-                    "--cached",
-                    "--binary",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--",
-                    *sorted(names),
-                )
-                command(self.root, "apply", "--check", "-", data=patch)
-                command(self.root, "apply", "-", data=patch)
+                with deliver_files(self, git(self.path, "write-tree"), names, command):
+                    pass
                 self.session.publish(availableInCode=True)
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
             self.session.publish(availableInCode=False)
@@ -401,6 +396,34 @@ class Candidate:
         ):
             raise RuntimeError("The branch changed during the task. Review the candidate.")
 
+    def stage_delivery(self, revision, names):
+        if not self.manual:
+            # Two-tree merge updates only the index, under Git's lock, and
+            # refuses a new conflicting staged version of a task file.
+            command(self.root, "read-tree", "-i", "-m", self.base, revision)
+            return
+        # A manual selection can be one hunk alongside other staged hunks.
+        # Apply it and the checklist in one index transaction. Leave selected
+        # already-staged files and all manual working files alone.
+        whole = {n for n in names if n not in self.manual or self.manual[n]["kind"] == "new"}
+        patch = command(
+            self.root,
+            "diff",
+            "--binary",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            self.base,
+            revision,
+            "--",
+            *sorted(whole),
+        )
+        patch += b"".join(r["patch"] for r in self.manual.values() if r["kind"] == "edit")
+        command(self.root, "apply", "--cached", "-", data=patch)
+
     def complete(self, message, tasks, plan):
         from mcloop._planfile_compat import check_off
         from mcloop.git_ops import _sanitize_commit_msg, _stage_safe
@@ -461,22 +484,13 @@ class Candidate:
             )
         )
         self.receipt_id = None
-        for name, record in self.manual.items():
-            if record["kind"] == "edit":
-                command(self.root, "apply", "--cached", "-", data=record["patch"])
-            elif record["kind"] == "new":
-                command(self.root, "restore", "--source=" + revision, "--staged", "--", name)
-        # Restore only the selected paths. Other staged entries and unstaged
-        # hunks are never part of the commit or the checkout operation.
-        command(
-            self.root,
-            "restore",
-            "--source=" + revision,
-            "--staged",
-            "--worktree",
-            "--",
-            *sorted(names - self.manual.keys()),
-        )
+        try:
+            with deliver_files(self, revision, names - self.manual.keys(), command):
+                self.stage_delivery(revision, names)
+        except RuntimeError:
+            self.keep = True
+            self.session.publish(install=None)
+            raise
         command(
             self.root,
             "update-ref",
