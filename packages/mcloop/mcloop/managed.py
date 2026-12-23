@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from mcloop import display
-from mcloop.delivery import deliver_files
+from mcloop.delivery import deliver_files, resume_handoff, stage_files
 from mcloop.desktop import destination, environment, fingerprint, fix_options, git, load, store
 
 
@@ -85,7 +85,7 @@ def publish(session, root, revision):
 
 
 def finish_delivery(root, folder, run):
-    """Finish a recorded local ref move under both locks. Never restore files again."""
+    """Resume a recorded file handoff or finish just the remaining ref move."""
     from mcloop import completion
     from mcloop.git_ops import _read_task_baseline
 
@@ -105,23 +105,38 @@ def finish_delivery(root, folder, run):
     plan_after = command(root, "show", revision + ":" + intent["plan"]).decode()
     head = git(root, "rev-parse", "HEAD")
     if head == base:
+
+        def unstaged_paths():
+            return command(
+                root,
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                revision,
+                "--",
+                *names,
+            )
+
+        scratch = None
+        if run.get("handoff"):
+            scratch = resume_handoff(
+                root, intent, run["handoff"], command, staged=not unstaged_paths()
+            )
         # Only the staged task paths must match. A later save to the same
         # working file, or unrelated staging, must survive recovery untouched.
-        if command(
-            root,
-            "diff",
-            "--cached",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--no-ext-diff",
-            revision,
-            "--",
-            *names,
-        ):
+        if unstaged_paths():
             raise ValueError("Staged task files differ from the verified commit. Kept all edits.")
+        if scratch:
+            run["handoff"] = None
+            store(folder / "state", run)
+            shutil.rmtree(scratch, ignore_errors=True)
+        if git(root, "symbolic-ref", "HEAD") != branch:
+            raise ValueError("The branch changed during recovery.")
         command(root, "update-ref", "-m", "McLoop: recover verified task", branch, revision, base)
-    elif head != revision:
+    elif head != revision or run.get("handoff"):
         raise ValueError("The branch moved. Kept the verified commit and all edits.")
     completion.finish_receipts(root, records, revision, plan_after)
     if _read_task_baseline(root) == base:
@@ -131,6 +146,7 @@ def finish_delivery(root, folder, run):
         manual.unlink(missing_ok=True)
     run.update(
         install=None,
+        handoff=None,
         committed=revision,
         state="paused",
         question=None,
@@ -396,12 +412,9 @@ class Candidate:
         ):
             raise RuntimeError("The branch changed during the task. Review the candidate.")
 
-    def stage_delivery(self, revision, names):
+    def manual_patch(self, revision, names):
         if not self.manual:
-            # Two-tree merge updates only the index, under Git's lock, and
-            # refuses a new conflicting staged version of a task file.
-            command(self.root, "read-tree", "-i", "-m", self.base, revision)
-            return
+            return None
         # A manual selection can be one hunk alongside other staged hunks.
         # Apply it and the checklist in one index transaction. Leave selected
         # already-staged files and all manual working files alone.
@@ -422,7 +435,7 @@ class Candidate:
             *sorted(whole),
         )
         patch += b"".join(r["patch"] for r in self.manual.values() if r["kind"] == "edit")
-        command(self.root, "apply", "--cached", "-", data=patch)
+        return patch
 
     def complete(self, message, tasks, plan):
         from mcloop._planfile_compat import check_off
@@ -472,24 +485,25 @@ class Candidate:
             raise RuntimeError("Selected changes moved before commit.")
         # The commit is already in the project's object store. Persist its
         # identity outside the checkout before the first index or file write.
-        self.session.publish(
-            install=dict(
-                base=self.base,
-                branch=self.branch,
-                revision=revision,
-                paths=sorted(names),
-                plan=plan.name,
-                receipt=self.receipt_id,
-                execution=self.execution_id,
-            )
+        intent = dict(
+            base=self.base,
+            branch=self.branch,
+            revision=revision,
+            paths=sorted(names),
+            plan=plan.name,
+            receipt=self.receipt_id,
+            execution=self.execution_id,
         )
         self.receipt_id = None
         try:
-            with deliver_files(self, revision, names - self.manual.keys(), command):
-                self.stage_delivery(revision, names)
+            patch = self.manual_patch(revision, names)
+            with deliver_files(
+                self, revision, names - self.manual.keys(), command, intent=intent, patch=patch
+            ):
+                stage_files(self.root, self.base, revision, patch, command)
         except RuntimeError:
             self.keep = True
-            self.session.publish(install=None)
+            self.session.publish(install=None, handoff=None)
             raise
         command(
             self.root,

@@ -9,7 +9,7 @@ from plan_fixtures import canonical_plan_text
 
 from mcloop import completion, delivery, display, managed
 from mcloop._planfile_compat import find_next, parse
-from mcloop.desktop import destination, fingerprint
+from mcloop.desktop import destination, fingerprint, fix_options
 from mcloop.display import PublicationPaused
 from mcloop.managed import Candidate, command, publish
 
@@ -186,6 +186,93 @@ def test_failed_work_does_not_replace_personal_save(history, monkeypatch):
         assert (root / "task").read_bytes() == b"personal"
         assert (work.path / "task").read_text() == "failed edit"
         assert not command(root, "diff", "--cached")
+
+
+@pytest.mark.parametrize("case", ["replacement", "two-saves", "manual", "stage-interrupted"])
+def test_recover_interrupted_handoff(history, monkeypatch, case):
+    root, _, base, session = history
+    session.folder = root.parent
+    session.run.update(id="handoff", before=base, branch="main", documents=["PLAN.md"], push=False)
+    plan = root / "PLAN.md"
+    plan.write_text(canonical_plan_text("# Plan\n\n- [ ] First\n"))
+    source = root / "task"
+    if case == "manual":
+        source.write_text("selected change\n")
+        session.run["selected"] = [o["id"] for o in fix_options(root) if o["path"] == "task"]
+
+    class Stopped(BaseException):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Stopped
+
+    move = delivery._move
+
+    def interrupt(leaf, fd, target):
+        if leaf == "task" and case == "two-saves":
+            source.write_text("first save")
+        move(leaf, fd, target)
+        if leaf == ("PLAN.md" if case == "manual" else "task"):
+            stop()
+
+    with completion.project_owner(root):
+        with (
+            pytest.raises(Stopped),
+            Candidate(session, root) as work,
+            monkeypatch.context() as patch,
+        ):
+            session.candidate = work
+            patch.setattr(display, "operator", session)
+            patch.setattr(delivery, "_move", interrupt)
+            patch.setattr(delivery, "_undo", stop)
+            if case == "manual":
+                work.prepare_manual()
+            else:
+                (work.path / "task").write_text("verified change")
+            checklist = work.path / "PLAN.md"
+            tasks = parse(checklist)
+            completion.Completion.begin(
+                work.path, checklist, tasks, command="test", output="ok", baseline=base
+            )
+            work.complete("First", tasks, checklist)
+        scratch = root / ".git" / session.run["handoff"]["directory"]
+        revision = session.run["install"]["revision"]
+        if case == "replacement":
+            replacement = scratch / "after/task"
+            replacement.write_text("unexpected change")
+            with pytest.raises(ValueError, match="replacement changed"):
+                managed.finish_delivery(root, session.folder, session.run)
+            assert (scratch / "old/task").read_text() == "after"
+            replacement.write_text("verified change")
+        if case == "two-saves":
+            source.write_text("second save")
+            with pytest.raises(ValueError, match="Two saved versions"):
+                managed.finish_delivery(root, session.folder, session.run)
+            assert source.read_text() == "second save"
+            assert (scratch / "old/task").read_text() == "first save"
+            assert command(root, "rev-parse", "HEAD").decode().strip() == base
+            assert not command(root, "diff", "--cached")
+            return
+        if case == "manual":
+            source.write_text("later save")
+        if case == "stage-interrupted":
+            with monkeypatch.context() as patch:
+                patch.setattr(managed, "store", stop)
+                with pytest.raises(Stopped):
+                    managed.finish_delivery(root, session.folder, session.run.copy())
+            assert command(root, "show", ":task") == b"verified change"
+            source.write_text("later save")
+        managed.finish_delivery(root, session.folder, session.run)
+        assert command(root, "rev-parse", "HEAD").decode().strip() == revision
+        assert not command(root, "diff", "--cached")
+        assert not scratch.exists()
+        assert not session.run.get("handoff")
+        assert plan.read_text().count("[x]") == 1
+        if case in ("manual", "stage-interrupted"):
+            assert source.read_text() == "later save"
+        if case == "manual":
+            assert command(root, "show", "HEAD:task") == b"selected change\n"
+        completion.require_reconciled(root)
 
 
 def test_recovery_interrupted_after_ref_and_first_receipt_write(history, monkeypatch):

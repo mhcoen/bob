@@ -806,7 +806,8 @@ def reconcile_records(root, packet, folder=None, run=None):
             )
         )
     intent = run["install"] if run else None
-    evidence = [records, intent, run["id"] if run else None]
+    handoff = run.get("handoff") if run else None
+    evidence = [records, intent, run["id"] if run else None, handoff]
     token = hashlib.sha256((token + json.dumps(evidence, sort_keys=True)).encode()).hexdigest()
     if packet.get("op") == "finish_delivery":
         if not intent or packet.get("token") != token:
@@ -828,6 +829,7 @@ def reconcile_records(root, packet, folder=None, run=None):
     return dict(
         token=token,
         install=intent,
+        handoff=bool(handoff),
         records=records,
         head=report["current_git"]["head"]["stdout"].strip(),
         status=report["current_git"]["status"]["stdout"][:6000],
@@ -838,7 +840,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--reconcile"]:
         try:
             print(json.dumps(recovery_worker(Path(sys.argv[2]) if len(sys.argv) == 3 else None)))
-        except (ValueError, RuntimeError) as exc:
+        except (ValueError, RuntimeError, OSError) as exc:
             print(json.dumps({"error": str(exc)}))
     else:
         worker()
