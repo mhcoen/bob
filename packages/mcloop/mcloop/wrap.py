@@ -7,6 +7,7 @@ code is delimited with markers so it can be detected and re-injected.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -80,7 +81,9 @@ enum _McloopState {
 private var _mcloopErrorDir = ""
 
 private func _mcloopSetupCrashHandlers() {
-    let errorDir = FileManager.default.currentDirectoryPath + "/.mcloop"
+    let root = URL(fileURLWithPath: "__MCLOOP_PROJECT_DIR__", isDirectory: true)
+    guard FileManager.default.fileExists(atPath: root.path) else { return }
+    let errorDir = root.appendingPathComponent(".mcloop").path
     try? FileManager.default.createDirectory(
         atPath: errorDir, withIntermediateDirectories: true)
     _mcloopErrorDir = errorDir
@@ -292,8 +295,11 @@ class _McloopState:
 
 
 def _mcloop_setup_crash_handlers():
-    error_dir = _mcloop_Path(".mcloop")
-    error_dir.mkdir(parents=True, exist_ok=True)
+    error_dir = _mcloop_Path("__MCLOOP_PROJECT_DIR__").resolve() / ".mcloop"
+    try:
+        error_dir.mkdir(exist_ok=True)
+    except OSError:
+        return
     error_path = error_dir / "errors.json"
 
     def _write_error(report):
@@ -351,7 +357,7 @@ def _mcloop_setup_crash_handlers():
         _loc = f"{last.filename}:{last.lineno}" if last else "unknown"
         _mcloop_sys.stderr.write(
             f"[McLoop] Crash captured: {exc_type.__name__} in {_loc}."
-            f" Run mcloop from __MCLOOP_PROJECT_DIR__"
+            " Run mcloop from __MCLOOP_PROJECT_DIR__"
             f" to fix this bug.\\n"
         )
         _mcloop_sys.__excepthook__(exc_type, exc_value, exc_tb)
@@ -392,7 +398,7 @@ def _mcloop_setup_crash_handlers():
         try:
             _mcloop_sys.stderr.write(
                 f"[McLoop] Crash captured: Signal {signum} in {_loc}."
-                f" Run mcloop from __MCLOOP_PROJECT_DIR__"
+                " Run mcloop from __MCLOOP_PROJECT_DIR__"
                 f" to fix this bug.\\n"
             )
         except Exception:
@@ -660,33 +666,53 @@ def strip_markers(content: str, language: str) -> str:
     return "".join(result)
 
 
-def _resolve_wrapper(template: str, project_dir: str | None) -> str:
+def _resolve_wrapper(template: str, project_dir: str | None, depth: int | None = None) -> str:
     """Substitute __MCLOOP_PROJECT_DIR__ placeholder in wrapper text."""
+    if depth is not None:
+        # Keep paths to individual Macs out of checked-in sources. Swift uses
+        # its build checkout and Python follows the executing source file.
+        if template == SWIFT_WRAPPER:
+            template = template.replace(
+                'URL(fileURLWithPath: "__MCLOOP_PROJECT_DIR__", isDirectory: true)',
+                "URL(fileURLWithPath: #filePath)" + ".deletingLastPathComponent()" * (depth + 1),
+            )
+        else:
+            template = template.replace(
+                '_mcloop_Path("__MCLOOP_PROJECT_DIR__").resolve()',
+                f"_mcloop_Path(__file__).resolve().parents[{depth}]",
+            )
+        return template.replace(_PROJECT_DIR_PLACEHOLDER, "the project folder")
     replacement = project_dir if project_dir else "."
-    return template.replace(_PROJECT_DIR_PLACEHOLDER, replacement)
+    if any(ord(c) < 32 for c in replacement):
+        raise ValueError("Unsupported control character in project path")
+    escaped = json.dumps(replacement, ensure_ascii=False)[1:-1]
+    return template.replace(_PROJECT_DIR_PLACEHOLDER, escaped)
 
 
-def inject(content: str, language: str, project_dir: str | None = None) -> str:
+def inject(
+    content: str, language: str, project_dir: str | None = None, *, depth: int | None = None
+) -> str:
     """Inject error-catching wrapper into file content.
 
     If markers already exist, strips and re-injects. For Swift,
     injects after imports and adds a call to the setup function.
     For Python, prepends the wrapper at the top of the file.
 
-    project_dir is baked into the crash handler stderr message so
-    the user knows where to run mcloop from.
+    Capture under the instrumented project even when launched from Finder.
     """
     # Strip existing markers first
     clean = strip_markers(content, language)
 
     if language == "swift":
-        return _inject_swift(clean, project_dir)
+        return _inject_swift(clean, project_dir, depth=depth)
     if language == "python":
-        return _inject_python(clean, project_dir)
+        return _inject_python(clean, project_dir, depth=depth)
     return content
 
 
-def _inject_swift(content: str, project_dir: str | None = None) -> str:
+def _inject_swift(
+    content: str, project_dir: str | None = None, *, depth: int | None = None
+) -> str:
     """Inject Swift crash handlers after imports."""
     lines = content.splitlines(keepends=True)
 
@@ -699,7 +725,7 @@ def _inject_swift(content: str, project_dir: str | None = None) -> str:
 
     # Insert wrapper after imports
     insert_pos = last_import + 1 if last_import >= 0 else 0
-    resolved = _resolve_wrapper(SWIFT_WRAPPER, project_dir)
+    resolved = _resolve_wrapper(SWIFT_WRAPPER, project_dir, depth)
     wrapper_lines = resolved.splitlines(keepends=True)
     # Add blank line before wrapper if not at start
     if insert_pos > 0:
@@ -884,9 +910,13 @@ def _add_swift_init_call(content: str) -> str:
     return "".join(result)
 
 
-def _inject_python(content: str, project_dir: str | None = None) -> str:
+def _inject_python(
+    content: str, project_dir: str | None = None, *, depth: int | None = None
+) -> str:
     """Inject Python crash handlers at the top of the file."""
-    # Insert after shebang, encoding, and from __future__ lines
+    import ast
+
+    # Insert after shebang, encoding, module documentation and future imports.
     lines = content.splitlines(keepends=True)
     insert_pos = 0
     for i, line in enumerate(lines):
@@ -897,31 +927,39 @@ def _inject_python(content: str, project_dir: str | None = None) -> str:
         if i <= 1 and stripped.startswith("# -*- coding"):
             insert_pos = i + 1
             continue
-        if stripped.startswith("from __future__ "):
-            insert_pos = i + 1
-            continue
-        if stripped == "" or stripped.startswith("#"):
-            continue
         break
+    try:
+        tree = ast.parse(content)
+    except SyntaxError as exc:
+        raise ValueError("Fix the Python entry point before installing crash handlers.") from exc
+    for i, node in enumerate(tree.body):
+        if (i == 0 and ast.get_docstring(tree) is not None) or (
+            isinstance(node, ast.ImportFrom) and node.module == "__future__"
+        ):
+            insert_pos = node.end_lineno or node.lineno
+        else:
+            break
+    if insert_pos and not lines[insert_pos - 1].endswith("\n"):
+        lines[insert_pos - 1] += "\n"
 
-    resolved = _resolve_wrapper(PYTHON_WRAPPER, project_dir)
+    resolved = _resolve_wrapper(PYTHON_WRAPPER, project_dir, depth)
     wrapper_lines = resolved.splitlines(keepends=True)
     wrapper_lines.append("\n")
 
     return "".join(lines[:insert_pos]) + "".join(wrapper_lines) + "".join(lines[insert_pos:])
 
 
-def save_canonical_wrappers(project_dir: Path, language: str) -> None:
+def save_canonical_wrappers(project_dir: Path, language: str, *, depth: int | None = None) -> None:
     """Save canonical wrapper source to .mcloop/wrap/ for re-injection."""
     wrap_dir = project_dir / ".mcloop" / "wrap"
     wrap_dir.mkdir(parents=True, exist_ok=True)
 
     dir_str = str(project_dir)
     if language == "swift":
-        resolved = _resolve_wrapper(SWIFT_WRAPPER, dir_str)
+        resolved = _resolve_wrapper(SWIFT_WRAPPER, dir_str, depth)
         (wrap_dir / "swift_wrapper.swift").write_text(resolved)
     elif language == "python":
-        resolved = _resolve_wrapper(PYTHON_WRAPPER, dir_str)
+        resolved = _resolve_wrapper(PYTHON_WRAPPER, dir_str, depth)
         (wrap_dir / "python_wrapper.py").write_text(resolved)
 
 
@@ -933,6 +971,7 @@ def wrap_project(project_dir: Path) -> tuple[str, Path]:
     that would otherwise return ``None`` raise instead, so the
     return type is always a fully populated tuple.
     """
+    project_dir = project_dir.resolve()
     language = detect_language(project_dir)
     if language is None:
         raise ValueError(
@@ -948,9 +987,12 @@ def wrap_project(project_dir: Path) -> tuple[str, Path]:
             f"Expected @main struct (Swift) or __main__.py/main.py (Python)."
         )
 
+    if entry.resolve() != entry:
+        raise ValueError("Wrap the original entry point, not a symbolic link.")
+    depth = len(entry.relative_to(project_dir).parts) - 1
     content = entry.read_text()
-    instrumented = inject(content, language, str(project_dir))
+    instrumented = inject(content, language, depth=depth)
     entry.write_text(instrumented)
-    save_canonical_wrappers(project_dir, language)
+    save_canonical_wrappers(project_dir, language, depth=depth)
 
     return (language, entry)

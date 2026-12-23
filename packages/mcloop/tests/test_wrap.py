@@ -689,8 +689,8 @@ def test_inject_no_project_dir_uses_dot():
     assert "__MCLOOP_PROJECT_DIR__" not in result
 
 
-def test_wrap_project_bakes_project_dir(tmp_path):
-    """wrap_project() bakes the project dir into crash handlers."""
+def test_wrap_project_uses_source_location(tmp_path):
+    """Wrapped code resolves the project from its source, including on another Mac."""
     (tmp_path / "PLAN.md").write_text("# CLI\nA Python tool.\n- [ ] task\n")
     pkg = tmp_path / "myapp"
     pkg.mkdir()
@@ -700,12 +700,14 @@ def test_wrap_project_bakes_project_dir(tmp_path):
 
     wrap_project(tmp_path)
     text = entry.read_text()
-    assert str(tmp_path) in text
+    assert str(tmp_path) not in text
+    assert "_mcloop_Path(__file__).resolve().parents[1]" in text
     assert "__MCLOOP_PROJECT_DIR__" not in text
 
-    # Canonical wrapper also has dir baked in
+    # The canonical copy must remain portable too.
     canonical = (tmp_path / ".mcloop" / "wrap" / "python_wrapper.py").read_text()
-    assert str(tmp_path) in canonical
+    assert str(tmp_path) not in canonical
+    assert "_mcloop_Path(__file__).resolve().parents[1]" in canonical
     assert "__MCLOOP_PROJECT_DIR__" not in canonical
 
 
@@ -833,3 +835,12 @@ def test_wrap_subcommand_no_plan_md(tmp_path, monkeypatch):
     _cmd_wrap(tmp_path)
     assert PYTHON_BEGIN in (tmp_path / "main.py").read_text()
     assert (tmp_path / ".mcloop" / "wrap" / "python_wrapper.py").exists()
+
+
+def test_inject_python_preserves_docstring_and_multiline_future():
+    import ast
+
+    content = '"""Documentation."""\nfrom __future__ import (\n    annotations,\n)\nprint("ok")\n'
+    wrapped = inject(content, "python", depth=0)
+    compile(wrapped, "main.py", "exec")
+    assert ast.get_docstring(ast.parse(wrapped)) == "Documentation."
