@@ -75,6 +75,12 @@ def status(folder: Path) -> dict:
                     detail="Worker exited unexpectedly. Inspect recovery before restarting.",
                 )
         data["interrupting"] = (folder / ("interrupt-" + data["id"])).is_file()
+    if data.get("delivery") and data["state"] not in ACTIVE:
+        data = dict(data, state="publication")
+    elif data["state"] == "lost" and data.get("interrupting"):
+        data = dict(
+            data, detail="Interrupted by request. Inspect the unfinished work before resuming."
+        )
     if data["state"] in ("adopted", "verified") and data.get("snapshot"):
         try:
             unchanged = fingerprint(Path(data["root"]), "")["token"] == data["snapshot"]
@@ -96,7 +102,7 @@ def control(folder: Path, packet: dict, current: dict) -> None:
     if packet["op"] == "guide_run":
         note = instruction(packet.get("text", ""))
         path = note_path(folder, current)
-        if current["mode"] == "verify" or not note:
+        if current["mode"] in ("adopt", "verify", "publish") or not note:
             raise ValueError("Give the next editor an instruction.")
         if packet.get("notes") != current.get("notes", 0) or path.exists():
             raise ValueError("The queue changed. Check McLoop before adding another instruction.")
@@ -387,7 +393,9 @@ def fix_preview(folder, root):
     return dict(task=task, options=options)
 
 
-def start(folder: Path, root: Path, python: Path, preview: dict, packet: dict) -> dict:
+def start(
+    folder: Path, root: Path, python: Path, preview: dict, packet: dict, *, retry_push=False
+) -> dict:
     if packet.get("token") != preview["token"] or packet.get("confirm") is not True:
         raise ValueError("The checkout or run changed. Review the launch again.")
     mode, client = packet.get("mode"), packet.get("client")
@@ -400,7 +408,12 @@ def start(folder: Path, root: Path, python: Path, preview: dict, packet: dict) -
         raise ValueError("Set an upstream and reconcile the branch before pushing.")
     if push and preview["outgoing"] and packet.get("includeEarlier") is not True:
         raise ValueError("Approve the listed earlier commits or choose local commits only.")
-    if mode != "verify" and preview["documents"] and packet.get("includeDocuments") is not True:
+    if (
+        not retry_push
+        and mode != "verify"
+        and preview["documents"]
+        and packet.get("includeDocuments") is not True
+    ):
         raise ValueError("Review the changed project documents before including them.")
     selected = []
     if mode == "adopt":
@@ -446,6 +459,19 @@ def start(folder: Path, root: Path, python: Path, preview: dict, packet: dict) -
             branch=preview["branch"],
             before=preview["head"],
         )
+        if previous.get("delivery"):
+            if not retry_push or previous["root"] != str(root):
+                raise ValueError("Resolve the pending push before starting more work.")
+            run.update(
+                mode="publish",
+                push=True,
+                committed=previous["delivery"]["revision"],
+                delivery=previous["delivery"],
+                target=previous["delivery"]["target"],
+                receipt=previous.get("receipt"),
+            )
+        elif retry_push:
+            raise ValueError("This push has already been resolved.")
         note = instruction(packet.get("instruction", ""))
         if note and mode != "verify":
             store(note_path(folder, run), {"text": note})
@@ -549,6 +575,13 @@ def execute(session):
     root = Path.cwd()
     if str(root) != r["root"] or fingerprint(root, r["previous"])["token"] != r["token"]:
         raise ValueError("Checkout changed before startup. Review again.")
+    if r["mode"] == "publish":
+        from mcloop.managed import publish
+
+        with completion.project_owner(root):
+            completion.require_reconciled(root)
+            publish(session, root, r["committed"])
+        return "published", f"Confirmed {r['committed'][:12]} on the remote. No task was rerun."
     config = load(Path.home() / ".mcloop/config.json")
     if any(billing.mode(config, p) != "subscription" for p in ("openai", "anthropic")):
         raise ValueError("Bob runs require native subscription billing. Check McLoop settings.")
@@ -643,8 +676,130 @@ def worker():
         state, detail = execute(session)
     except (Exception, SystemExit, KeyboardInterrupt) as exc:
         state, detail = "failed", f"{type(exc).__name__}: {exc}"
+        if session.run.get("delivery"):
+            state, detail = "publication", str(exc)
     session.publish(state=state, detail=str(detail)[:1600], ended=time.time(), question=None)
 
 
+def resolve_push(folder, root, python, packet):
+    current = status(folder)
+    if (
+        not current.get("delivery")
+        or current.get("root") != str(root)
+        or current.get("id") != packet.get("run")
+        or current["state"] in ACTIVE
+    ):
+        raise ValueError("Refresh the pending push first.")
+    if packet["op"] == "retry_push":
+        preview = fingerprint(root, current["id"])
+        start(
+            folder,
+            root,
+            python,
+            preview,
+            dict(
+                mode="one",
+                client=current["client"],
+                previous=current["id"],
+                confirm=True,
+                token=preview["token"],
+            ),
+            retry_push=True,
+        )
+        return
+    with (folder / "lease").open("a") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Publication is still active.") from exc
+        run = load(folder / "state")
+        if run["id"] != current["id"] or not run.get("delivery"):
+            raise ValueError("This push changed.")
+        run.update(
+            state="paused",
+            delivery=None,
+            detail="Automatic push stopped. Remote status unconfirmed. Local commit retained.",
+        )
+        store(folder / "state", run)
+
+
+def reconcile(root, python, packet):
+    """Run recovery with the installed engine, never with project Python."""
+    try:
+        proc = subprocess.run(
+            [str(python), "-IB", "-m", "mcloop.desktop", "--reconcile"],
+            cwd=root,
+            env=environment(),
+            input=json.dumps(packet),
+            text=True,
+            capture_output=True,
+            timeout=25,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Recovery timed out. Refresh the records before retrying.") from exc
+    if proc.returncode:
+        raise ValueError(
+            "Cannot reconcile this receipt. Check for an active run or changed record."
+        )
+    result = json.loads(proc.stdout)
+    if "error" in result:
+        raise ValueError(result["error"])
+    return result
+
+
+def recovery_worker():
+    from mcloop import completion
+
+    packet = json.load(sys.stdin)
+    root = Path.cwd()
+    token = fingerprint(root, "")["token"]
+    pending = completion.pending_receipts(root)
+    if any(
+        Path(item["plan_path"]).name not in ("PLAN.md", "BUGS.md")
+        or Path(item["plan_path"]).resolve().parent != root
+        for _, item in pending
+    ):
+        raise ValueError("Recovery contains an unexpected checklist path.")
+    report = completion.recovery_report(root)
+    records = []
+    for row in report["pending"]:
+        item = row["receipt"]
+        events = item["observations"]
+        task = next((ev.get("task_text") for ev in reversed(events) if ev.get("task_text")), None)
+        records.append(
+            dict(
+                id=item["id"],
+                stage=item["stage"],
+                created=item["created_at"],
+                task=(task or ", ".join(t["text"] for t in item.get("tasks", [])))[:600],
+                plan=Path(item["plan_path"]).name,
+                changed=item["plan_before"] != row["current_plan"],
+                before=item.get("baseline") or events[0].get("head", {}).get("stdout", "").strip(),
+                steps=[str(ev.get("stage", "")) for ev in events[-8:]],
+            )
+        )
+    token = hashlib.sha256((token + json.dumps(records, sort_keys=True)).encode()).hexdigest()
+    if packet.get("op") == "acknowledge":
+        if packet.get("token") != token:
+            raise ValueError("Recovery information changed. Review it again.")
+        reason = instruction(packet.get("reason", ""))
+        if not reason:
+            raise ValueError("Describe how you reconciled this run.")
+        completion.acknowledge(root, packet.get("receipt"), reason)
+        return {"acknowledged": True}
+    return dict(
+        token=token,
+        records=records,
+        head=report["current_git"]["head"]["stdout"].strip(),
+        status=report["current_git"]["status"]["stdout"][:6000],
+    )
+
+
 if __name__ == "__main__":
-    worker()
+    if sys.argv[1:] == ["--reconcile"]:
+        try:
+            print(json.dumps(recovery_worker()))
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}))
+    else:
+        worker()

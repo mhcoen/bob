@@ -16,6 +16,12 @@ from typing import Any
 operator: Any | None = None
 
 
+class PublicationPaused(RuntimeError):
+    """Task effects are settled. Only the approved Git push remains."""
+
+    status = "publication"
+
+
 def candidate():
     return getattr(operator, "candidate", None)
 

@@ -86,7 +86,10 @@ def guarded_loop(function: Callable[..., Any]) -> Callable[..., Any]:
             token = _EXECUTION.set(None)
             screen = display.current.set(None)
             try:
-                result = function(checklist_path, *args, **kwargs)
+                try:
+                    result = function(checklist_path, *args, **kwargs)
+                except display.PublicationPaused as paused:
+                    result = paused
                 execution = _EXECUTION.get()
                 if execution is not None:
                     if display.operator and getattr(result, "status", "") in (
@@ -106,6 +109,8 @@ def guarded_loop(function: Callable[..., Any]) -> Callable[..., Any]:
                                 **_snapshot(execution[0]),
                             }
                         )
+                if isinstance(result, display.PublicationPaused):
+                    raise result
                 return result
             finally:
                 display.current.reset(screen)

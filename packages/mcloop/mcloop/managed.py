@@ -34,25 +34,50 @@ def dirty(root):
 
 
 def publish(session, root, revision):
+    """Persist intent first. A retry always observes the exact remote ref first."""
     target = session.run["target"]
-    if destination(root) != target or git(root, "rev-parse", "HEAD") != revision:
-        raise RuntimeError("The branch or destination changed. Publication paused.")
-    remote, ref = target["remote"], target["ref"]
-    observed = command(root, "ls-remote", "--refs", remote, ref).split()
-    if not observed or observed[0].decode() != target["tip"]:
-        raise RuntimeError("The remote changed. Publication paused.")
-    command(
-        root,
-        "-c",
-        f"remote.{remote}.mirror=false",
-        "push",
-        "--no-follow-tags",
-        "--recurse-submodules=no",
-        remote,
-        revision + ":" + ref,
-    )
-    session.publish(target=dict(target, tip=revision), pushed=revision)
-    display.report("push_returned", revision=revision[:12])
+    session.publish(delivery=dict(revision=revision, target=target))
+    try:
+        current = destination(root)
+        if (current != target and current != dict(target, tip=revision)) or (
+            git(root, "rev-parse", "HEAD") != revision
+        ):
+            raise display.PublicationPaused(
+                "Branch or destination changed. Kept the local commit."
+            )
+        remote, ref = target["remote"], target["ref"]
+        observed = command(root, "ls-remote", "--refs", remote, ref).split()
+        if len(observed) != 2 or observed[1].decode() != ref:
+            raise display.PublicationPaused(
+                "Cannot confirm the remote branch. Kept the local commit."
+            )
+        tip = observed[0].decode()
+        if tip != revision:
+            if tip != target["tip"] or git(root, "merge-base", tip, revision) != tip:
+                raise display.PublicationPaused(
+                    "Remote history changed. Reconcile before pushing."
+                )
+            if destination(root) != target or git(root, "rev-parse", "HEAD") != revision:
+                raise display.PublicationPaused("Destination changed while checking the remote.")
+            command(
+                root,
+                "-c",
+                f"remote.{remote}.mirror=false",
+                "push",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                remote,
+                revision + ":" + ref,
+            )
+        session.publish(target=dict(target, tip=revision), pushed=revision, delivery=None)
+        display.report("push_returned", revision=revision[:12])
+    except display.PublicationPaused:
+        raise
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        display.report("push_failed", revision=revision[:12])
+        raise display.PublicationPaused(
+            f"Saved {revision[:12]} locally. Push unconfirmed. Retry checks the remote first."
+        ) from exc
 
 
 class Candidate:
@@ -127,7 +152,7 @@ class Candidate:
         return self
 
     def __exit__(self, kind, exc, tb):
-        if kind is None and not self.keep:
+        if kind in (None, display.PublicationPaused) and not self.keep:
             shutil.rmtree(self.path)
             self.session.publish(candidate="")
         else:
@@ -416,7 +441,4 @@ class Candidate:
     def deliver(self):
         run = self.session.run
         if run["push"] and run.get("committed") and run.get("pushed") != run["committed"]:
-            try:
-                publish(self.session, self.root, run["committed"])
-            except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
-                raise RuntimeError("Final push failed. Local commit preserved.") from exc
+            publish(self.session, self.root, run["committed"])
