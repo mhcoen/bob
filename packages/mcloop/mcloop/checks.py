@@ -531,6 +531,9 @@ def run_checks(
     When *changed_files* is None (phase boundary, no-op check), every
     command runs against the full repo as configured.
     """
+    from mcloop.display import report
+
+    report("checks_started")
     from mcloop.pytest_signal import pytest_signal_verdict
     from mcloop.targeted import (
         account_changed_inputs,
@@ -661,6 +664,7 @@ def run_checks(
     all_output: list[str] = []
     for cmd in commands:
         passed, output = _run_one(cmd)
+        report("check_passed" if passed else "check_failed", actor=cmd[:160])
         all_output.append(f"$ {cmd}\n{output}")
         if not passed:
             return CheckResult(

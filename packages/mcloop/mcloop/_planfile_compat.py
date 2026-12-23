@@ -151,7 +151,11 @@ def parse(path: str | Path, check_structure: bool = True) -> list[Task]:
     """
     _ = check_structure
     p = Path(path)
-    text = p.read_text()
+    return parse_text(p.read_text(), p)
+
+
+def parse_text(text: str, p: Path) -> list[Task]:
+    """Use the same adapter on a snapshot read through a project grant."""
     if p.name == _BUGS_QUEUE_FILENAME:
         text = _strip_magic_line(text)
     return _tasks_from_plan(parse_plan(text, source_path=p))
@@ -406,8 +410,10 @@ def parse_auto_task(task: Task) -> tuple[str, str]:
     if task.action_tag is None:
         return ("", "")
     action, args = task.action_tag
+    values = [value for key, value in task.annotations if key == "accept"]
+    if action != "run_cli" and values:
+        return ("error", f"{action} cannot run an accept command. Use a separate check.")
     if action == "run_cli":
-        values = [value for key, value in task.annotations if key == "accept"]
         if len(values) > 1:
             return ("error", "run_cli task has multiple accept annotations")
         if values:
@@ -417,6 +423,7 @@ def parse_auto_task(task: Task) -> tuple[str, str]:
             if acceptance.kind == "command-exit":
                 # The structured command is authoritative; prose may quote file paths.
                 return ("run_cli", acceptance.command or "")
+            return ("error", "run_cli requires command-exit acceptance")
         return _parse_run_cli_action(args)
     return task.action_tag
 

@@ -466,6 +466,8 @@ def _invoke_orchestra(
     from orchestra import run_workflow
     from orchestra.config import load_config
 
+    from mcloop.display import orchestra_options
+
     cfg = _editor_config(load_config(project_dir), cli=cli, model=model)
     _ensure_orchestra_subscription_preflight(
         cfg=cfg,
@@ -497,6 +499,7 @@ def _invoke_orchestra(
         invocation_options=invocation_options,
         project_dir=project_dir,
         data_root=log_dir / "orchestra-runs",
+        **orchestra_options(cfg, "code_edit"),
     )
     return _orchestra_to_code_edit_result(result, fallback_log=log_dir)
 
@@ -559,6 +562,8 @@ def _invoke_bug_verify_orchestra(
     from orchestra import run_workflow
     from orchestra.config import load_config
 
+    from mcloop.display import orchestra_options
+
     cfg = load_config(project_dir)
     inputs: dict[str, Any] = {"bugs_content": bugs_content}
     invocation_options: dict[str, Any] = {
@@ -576,6 +581,7 @@ def _invoke_bug_verify_orchestra(
             invocation_options=invocation_options,
             project_dir=project_dir,
             data_root=log_dir / "orchestra-runs",
+            **orchestra_options(cfg, "bug_verify"),
         )
     except Exception as exc:
         raise RuntimeError(
