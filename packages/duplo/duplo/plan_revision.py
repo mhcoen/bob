@@ -14,7 +14,7 @@ from bob_tools.planfile import PlanValidationError, load, render_plan, save
 from bob_tools.planfile.milestones import MILESTONE_INSTRUCTIONS
 from mcloop.completion import pending_receipts, project_owner as mcloop_owner
 from mcloop.plan_revision import _snapshot, prepare_revision_owned
-from mcloop.task_review import _git, _safe_path, load_policy
+from mcloop.task_review import _git, _safe_path, check_review_billing, load_policy
 from orchestra.config import RoleBinding
 
 from duplo.bounded_review import _invoke, parse_object
@@ -94,6 +94,7 @@ def _review_invoker(policy):
     def invoke(root, role, prompt, timeout):
         if role.adapter != "openrouter":
             return _invoke(root, role, prompt, timeout)
+        check_review_billing(role.model, "https://openrouter.ai/api/v1", policy.api_key_env)
         payload = {
             "model": role.model,
             "messages": [{"role": "user", "content": prompt}],

@@ -133,6 +133,8 @@ def _popen_factory(
 @pytest.fixture(autouse=True)
 def _fast_sleep(monkeypatch):
     """Neutralize time.sleep so tests never actually block."""
+    monkeypatch.setattr("orchestra.billing.verify_login", lambda *args: None)
+    monkeypatch.setattr("orchestra.adapters._subprocess._load_mcloop_config", dict)
     monkeypatch.setattr("duplo.claude_cli.time.sleep", lambda _s: None)
 
 
@@ -545,3 +547,41 @@ def test_image_query_pins_fable_in_command_and_call_log(kwargs):
     command = run.call_args.args[0]
     assert command[command.index("--model") + 1] == "claude-fable-5-1[1m]"
     assert log.call_args.kwargs["model"] == "claude-fable-5-1[1m]"
+
+
+def test_billing_scope_covers_text_and_images(monkeypatch, tmp_path):
+    import sys
+
+    from orchestra import billing
+
+    from duplo import main
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy-anthropic")
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-openai")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "dummy-token")
+    monkeypatch.setattr(sys, "argv", ["duplo", "--api-for-run", "anthropic", "design"])
+    observed = []
+
+    def record(cli, env):
+        observed.append(env)
+        raise billing.BillingError("stop before dispatch")
+
+    def invoke():
+        assert sys.argv == ["duplo", "design"]
+        with pytest.raises(billing.BillingError):
+            query("dummy")
+        with pytest.raises(billing.BillingError):
+            query_with_images("dummy", [tmp_path / "mock.png"])
+
+    monkeypatch.setattr(billing, "verify_login", record)
+    monkeypatch.setattr(main, "_cli_main", invoke)
+    main.main()
+    assert len(observed) == 2
+    for env in observed:
+        assert env["ANTHROPIC_API_KEY"] == "dummy-anthropic"
+        assert "OPENAI_API_KEY" not in env
+        assert "ANTHROPIC_AUTH_TOKEN" not in env
+    with pytest.raises(billing.BillingError):
+        query("dummy")
+    assert len(observed) == 3
+    assert "ANTHROPIC_API_KEY" not in observed[-1]

@@ -224,6 +224,16 @@ _PROJECT_FILES = {
 
 
 def main() -> None:
+    from orchestra.billing import BillingError, cli_billing
+
+    try:
+        with cli_billing():
+            _cli_main()
+    except BillingError as exc:
+        raise SystemExit(str(exc)) from exc
+
+
+def _cli_main() -> None:
     """Run duplo from the current directory.
 
     First run (no ``.duplo/duplo.json``): scan for reference materials,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -13,6 +12,8 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from bob_tools.models import FABLE_MODEL, resolve_claude_model
+from orchestra import billing
+from orchestra.adapters._subprocess import build_session_env
 
 from duplo import call_log
 
@@ -215,7 +216,8 @@ def _query_once(prompt: str, *, system: str, model: str) -> tuple[str, dict[str,
     cmd = ["claude", "-p", "--model", model, *_STREAM_JSON_FLAGS]
     if system:
         cmd.extend(["--system-prompt", system])
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    env = build_session_env(cli="claude", model=model, executor_config={})
+    billing.verify_login("claude", env)
     try:
         process = subprocess.Popen(
             cmd,
@@ -354,7 +356,8 @@ def _query_with_images_once(
     cmd = ["claude", "-p", "--model", model, "--tools", "Read", *_STREAM_JSON_FLAGS]
     if system:
         cmd.extend(["--system-prompt", system])
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    env = build_session_env(cli="claude", model=model, executor_config={})
+    billing.verify_login("claude", env)
     try:
         result = subprocess.run(
             cmd,

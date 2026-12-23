@@ -87,6 +87,7 @@ class TestMainSubsequentRun:
         "current_phase": 0,
     }
 
+    @patch("duplo.build_prefs.query", lambda *a, **kw: '{"platform":"web","language":"Python"}')
     def test_generates_and_runs_phase(self, capsys, tmp_path, monkeypatch):
         _write_duplo_json(tmp_path, self._BASE_DATA)
         monkeypatch.chdir(tmp_path)
@@ -102,6 +103,7 @@ class TestMainSubsequentRun:
         # for the generated phase plan.
         assert mock_save.call_count == 2
 
+    @patch("duplo.build_prefs.query", lambda *a, **kw: '{"platform":"web","language":"Python"}')
     def test_prints_plan_ready(self, capsys, tmp_path, monkeypatch):
         _write_duplo_json(tmp_path, self._BASE_DATA)
         monkeypatch.chdir(tmp_path)
