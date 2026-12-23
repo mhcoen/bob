@@ -174,7 +174,7 @@ def _ensure_git(project_dir: Path) -> None:
         gitignore = project_dir / ".gitignore"
         if not gitignore.exists():
             gitignore.write_text(".duplo/\nlogs/\n.mcloop/\n.build/\n")
-        run_git_bounded(["git", "add", "-A"], project_dir)
+        _stage_safe(project_dir, label="initial commit")
         commit_result = run_git_bounded(
             ["git", "commit", "-m", "mcloop: initial commit"],
             project_dir,
@@ -284,6 +284,34 @@ def _checkpoint_impl(
             "Inspect Git and run `mcloop recover` before retrying."
         )
 
+    from mcloop import display
+
+    screen = display.current.get()
+    if display.operator and screen:
+        screen.checkpoint = _get_git_hash(project_dir)
+        display.report("local_commit", revision=screen.checkpoint[:12])
+
+
+def publish_final_checkpoint(project_dir: Path) -> None:
+    """Finish a requested desktop publication under the same checkout lock."""
+    from mcloop import display
+
+    screen = display.current.get()
+    if not screen or not screen.checkpoint or not display.publish_enabled():
+        return
+    if _get_git_hash(project_dir) != screen.checkpoint:
+        # Task and wrapper commits already have their own push paths.
+        return
+    revision = screen.checkpoint[:12]
+    result = _git(["git", "push"], cwd=project_dir, label="final checkpoint", silent=True)
+    if result.returncode:
+        display.report("push_failed", revision=revision)
+        raise RuntimeError(
+            f"Checkpoint {revision} committed locally. Final push failed. "
+            "Inspect Git and run mcloop recover."
+        )
+    display.report("push_returned", revision=revision)
+
 
 def _push_or_die(project_dir: Path) -> None:
     """Push to remote before starting any work.
@@ -292,7 +320,9 @@ def _push_or_die(project_dir: Path) -> None:
     of an un-pushed state. If there is no remote, this is a no-op.
     If the push fails, mcloop exits immediately.
     """
-    if not _has_git_repo(project_dir):
+    from mcloop.display import publish_enabled
+
+    if not publish_enabled() or not _has_git_repo(project_dir):
         return
     result = _git(
         ["git", "remote"],
@@ -314,27 +344,60 @@ def _push_or_die(project_dir: Path) -> None:
             flush=True,
         )
         sys.exit(1)
+    from mcloop import display
+
+    screen = display.current.get()
+    if display.operator and screen:
+        display.report("push_returned", revision=_get_git_hash(project_dir)[:12])
+        screen.checkpoint = ""
 
 
 def _stage_safe(project_dir: Path, *, label: str = "") -> None:
     """Stage all changes while skipping sensitive files."""
+    from mcloop.display import operator
+
+    if operator:
+        tracked = _git(
+            [
+                "git",
+                "ls-files",
+                "-z",
+                "--",
+                ".mcloop/errors.json",
+                ".mcloop/completions",
+                ".mcloop/logs",
+                "logs/*.log",
+                ".mcloop/wrap",
+            ],
+            cwd=project_dir,
+            label="private runtime files",
+        )
+        if tracked.returncode or tracked.stdout:
+            raise RuntimeError(
+                "Inspect tracked McLoop reports, logs or runtime files before committing."
+            )
     staged = _git(["git", "add", "-u"], cwd=project_dir, label=f"{label} add -u")
     if staged.returncode != 0:
         raise RuntimeError(f"Git staging failed: {staged.stderr}")
     untracked = _git(
-        ["git", "ls-files", "--others", "--exclude-standard"],
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
         cwd=project_dir,
         label=f"{label} ls untracked",
     )
     if untracked.returncode != 0:
         raise RuntimeError(f"Git untracked-file lookup failed: {untracked.stderr}")
-    for f in untracked.stdout.strip().splitlines():
-        f = f.strip()
+    for f in untracked.stdout.split("\0"):
         if not f:
             continue
-        if any(s in f for s in _SENSITIVE_PATTERNS):
+        if f.startswith((".mcloop/", ".duplo/", "logs/")) or any(
+            s in f for s in _SENSITIVE_PATTERNS
+        ):
             continue
-        staged = _git(["git", "add", "--", f], cwd=project_dir, label=f"{label} add {f}")
+        staged = _git(
+            ["git", "--literal-pathspecs", "add", "--", f],
+            cwd=project_dir,
+            label=f"{label} add {f}",
+        )
         if staged.returncode != 0:
             raise RuntimeError(f"Git staging failed for {f}: {staged.stderr}")
 
@@ -380,7 +443,16 @@ def _commit(project_dir: Path, task_text: str, *, raw_message: bool = False) -> 
         label="commit remote check",
     )
     commit_hash = _get_git_hash(project_dir)
+    from mcloop.display import report
+
+    report("local_commit", revision=commit_hash[:12])
+    from mcloop.display import publish_enabled
+
+    if not publish_enabled():
+        report("local_only", revision=commit_hash[:12])
+        return commit_hash
     if not result.stdout.strip():
+        report("no_remote")
         print(
             formatting.system_msg("No git remote configured; skipping push."),
             flush=True,
@@ -394,10 +466,22 @@ def _commit(project_dir: Path, task_text: str, *, raw_message: bool = False) -> 
         silent=True,
     )
     if push_result.returncode != 0:
+        report("push_failed", revision=commit_hash[:12])
         raise RuntimeError(
             f"git push failed (exit {push_result.returncode}). Fix the remote and re-run mcloop."
         )
+    report("push_returned", revision=commit_hash[:12])
     return commit_hash
+
+
+def _is_loop_metadata(name: str) -> bool:
+    """Generated queues and their locks are not changes to the candidate."""
+    return name.startswith(("logs/", ".mcloop/")) or name in {
+        "PLAN.md",
+        "PLAN.md.lock",
+        "BUGS.md",
+        "BUGS.md.lock",
+    }
 
 
 def _has_meaningful_changes(project_dir: Path) -> bool:
@@ -414,19 +498,14 @@ def _has_meaningful_changes(project_dir: Path) -> bool:
     if result.returncode != 0:
         return True
     all_files = []
-    for line in result.stdout.strip().splitlines():
+    for line in result.stdout.splitlines():
         # porcelain format: XY filename (or XY old -> new for renames)
         if len(line) > 3:
             name = line[3:]
             if " -> " in name:
                 name = name.split(" -> ", 1)[1]
             all_files.append(name)
-    meaningful = [
-        f
-        for f in all_files
-        if f and not f.startswith("logs/") and not f.startswith(".mcloop/") and f != "PLAN.md"
-    ]
-    return len(meaningful) > 0
+    return any(f and not _is_loop_metadata(f) for f in all_files)
 
 
 def _has_uncommitted_changes(project_dir: Path) -> bool:
@@ -545,7 +624,7 @@ def _changed_files(project_dir: Path) -> list[str]:
         name = name.strip()
         if not name or name in seen:
             return
-        if name.startswith("logs/") or name.startswith(".mcloop/") or name == "PLAN.md":
+        if _is_loop_metadata(name):
             return
         seen.add(name)
         files.append(name)
@@ -615,7 +694,7 @@ def _committed_files(project_dir: Path, commit_sha: str) -> list[str]:
     files = []
     for f in result.stdout.strip().splitlines():
         f = f.strip()
-        if f and not f.startswith("logs/") and not f.startswith(".mcloop/") and f != "PLAN.md":
+        if f and not _is_loop_metadata(f):
             files.append(f)
     return files
 
@@ -665,7 +744,7 @@ def _committed_files_since(project_dir: Path, base_sha: str) -> list[str]:
         f = f.strip()
         if not f or f in seen:
             continue
-        if f.startswith("logs/") or f.startswith(".mcloop/") or f == "PLAN.md":
+        if _is_loop_metadata(f):
             continue
         seen.add(f)
         files.append(f)
@@ -739,7 +818,7 @@ def _changed_files_since(project_dir: Path, base_sha: str) -> list[str] | None:
         name = name.strip()
         if not name or name in seen:
             return
-        if name.startswith("logs/") or name.startswith(".mcloop/") or name == "PLAN.md":
+        if _is_loop_metadata(name):
             return
         seen.add(name)
         files.append(name)

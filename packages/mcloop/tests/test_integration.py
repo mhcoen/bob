@@ -1360,7 +1360,7 @@ def test_checkpoint_commits_when_dirty(mock_run, tmp_path):
     """_checkpoint stages and commits when tracked files are modified."""
     (tmp_path / ".git").mkdir()
     dirty_result = MagicMock(returncode=0)
-    dirty_result.stdout = "src/foo.py\n"
+    dirty_result.stdout = "src/foo.py\0"
     dirty_result.stderr = ""
     mock_run.side_effect = lambda args, **kwargs: (
         MagicMock(returncode=1, stdout="", stderr="")
@@ -1376,8 +1376,8 @@ def test_checkpoint_commits_when_dirty(mock_run, tmp_path):
     assert [c.args[0] for c in mock_run.call_args_list] == [
         ["git", "status", "--porcelain"],
         ["git", "add", "-u"],
-        ["git", "ls-files", "--others", "--exclude-standard"],
-        ["git", "add", "--", "src/foo.py"],
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+        ["git", "--literal-pathspecs", "add", "--", "src/foo.py"],
         ["git", "diff", "--cached", "--quiet"],
         ["git", "commit", "-m", "mcloop: checkpoint"],
     ]

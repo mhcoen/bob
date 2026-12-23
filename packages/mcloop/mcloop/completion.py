@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from bob_tools.json_state import StateError, atomic_write_json, edit_json_object, read_json_object
 
+from mcloop import display
 from mcloop.git_ops import run_git_bounded
 
 _STAGES = ("verified", "commit_returned", "plan_updated", "settled", "acknowledged")
@@ -83,10 +84,18 @@ def guarded_loop(function: Callable[..., Any]) -> Callable[..., Any]:
         with project_owner(checklist_path.parent):
             require_reconciled(checklist_path.parent)
             token = _EXECUTION.set(None)
+            screen = display.current.set(None)
             try:
                 result = function(checklist_path, *args, **kwargs)
                 execution = _EXECUTION.get()
                 if execution is not None:
+                    if display.operator and getattr(result, "status", "") in (
+                        "success",
+                        "interrupted",
+                    ):
+                        from mcloop.git_ops import publish_final_checkpoint
+
+                        publish_final_checkpoint(execution[0])
                     with edit_json_object(execution[1], validate=_validate) as data:
                         data["stage"] = "returned"
                         data["observations"].append(
@@ -99,6 +108,7 @@ def guarded_loop(function: Callable[..., Any]) -> Callable[..., Any]:
                         )
                 return result
             finally:
+                display.current.reset(screen)
                 _EXECUTION.reset(token)
 
     return wrapped
@@ -263,6 +273,7 @@ def start_execution(plan_path: Path, *, allow_missing_plan: bool = False) -> Non
     _validate(data)
     atomic_write_json(path, data)
     _EXECUTION.set((project_dir, path.resolve()))
+    display.current.set(display.Display(path.resolve()))
 
 
 def run_owned_command(
