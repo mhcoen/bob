@@ -87,6 +87,20 @@ def verdict(packet, *, accepted=True):
     )
 
 
+def test_packet_distinguishes_accepted_inputs_from_editor_changes(project):
+    from mcloop.task_review import ReviewConfigurationChanged
+
+    root, policy, baseline = project
+    packet = build_packet(root, policy, "Implement delivery", baseline)
+    assert packet["unchanged_accepted_documents"] == ["DESIGN.md"]
+    assert packet["changed_files"]["DESIGN.md"] == (root / "DESIGN.md").read_text()
+    assert "ports.swift" in packet["changed_files"]
+
+    (root / "DESIGN.md").write_text("Changed after acceptance.")
+    with pytest.raises(ReviewConfigurationChanged, match="Accepted design changed"):
+        build_packet(root, policy, "Implement delivery", baseline)
+
+
 def test_packet_includes_offending_code_and_actual_smoke_assertion(project):
     root, policy, baseline = project
     packet = build_packet(root, policy, "Define bounded delivery ports", baseline)

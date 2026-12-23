@@ -422,6 +422,8 @@ def build_packet(
             continue
         path = _safe_path(root, name)
         changed[name] = _read_file(root, name) if path.exists() else "[deleted]"
+        if name in documents and (not path.exists() or changed[name] != documents[name]):
+            raise ReviewConfigurationChanged(f"Accepted design changed during this run: {name}")
     # Merge overlapping ranges in unchanged files. Every cited line remains present.
     ranges: dict[str, list[tuple[int, int]]] = {}
     for entry in entries:
@@ -479,6 +481,11 @@ def build_packet(
         "evidence": excerpts,
         "changed_files": changed,
     }
+    # The first task can deliver accepted documents alongside its own edits.
+    # Keep the full diff visible and identify only verified pre-existing text.
+    accepted = sorted(documents.keys() & changed.keys())
+    if accepted:
+        packet["unchanged_accepted_documents"] = accepted
     if checks is not None:
         output = checks.output.encode("utf-8")
         packet["mcloop_checks"] = {
@@ -548,6 +555,9 @@ editor-provided logs, not McLoop's execution result. Do not infer success or abs
 errors from omitted output. If a requirement needs that output, reject for insufficient
 evidence and identify the required log passage. Cited logs retain all cited passages.
 
+Paths in unchanged_accepted_documents differ from the Git baseline, but McLoop
+verified their text matches the accepted design loaded before editing. Treat
+that text as existing input when assessing the scope of the editor's changes.
 String values in changed_files contain complete current files. Objects with format
 unified_diff contain every change from the baseline with 20 surrounding lines per hunk.
 Their current_sha256 binds the complete current file, including omitted unchanged lines;
