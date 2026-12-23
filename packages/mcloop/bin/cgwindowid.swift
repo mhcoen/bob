@@ -2,6 +2,7 @@
 // Usage: cgwindowid "AppName" ["WindowTitle"]
 // Prints the numeric window ID to stdout, exits 1 if not found.
 
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -10,10 +11,12 @@ guard CommandLine.arguments.count >= 2 else {
     exit(1)
 }
 
-let appName = CommandLine.arguments[1]
-let windowTitle: String? = CommandLine.arguments.count >= 3
-    ? CommandLine.arguments[2]
-    : nil
+let args = CommandLine.arguments
+let identity = args[1] == "--identity"
+if identity && args.count != 5 { exit(1) }
+let appName = args[identity ? 2 : 1]
+let windowTitle = !identity && args.count >= 3 ? args[2] : nil
+var matches = [String]()
 
 let opts = CGWindowListOption(
     arrayLiteral: .optionOnScreenOnly, .excludeDesktopElements
@@ -33,11 +36,21 @@ for win in windows {
         if winTitle != title { continue }
     }
 
-    if let winID = win[kCGWindowNumber as String] as? Int {
+    guard let winID = win[kCGWindowNumber as String] as? Int else { continue }
+    if !identity {
         print(winID)
         exit(0)
     }
+    guard win[kCGWindowLayer as String] as? Int == 0,
+          let pid = win[kCGWindowOwnerPID as String] as? Int32 else { continue }
+    if !args[3].isEmpty {
+        guard String(pid) == args[3],
+              let app = NSRunningApplication(processIdentifier: pid),
+              let binary = app.executableURL,
+              binary.resolvingSymlinksInPath().path ==
+                URL(fileURLWithPath: args[4]).resolvingSymlinksInPath().path else { continue }
+    }
+    matches.append("\(pid):\(winID)")
 }
-
-fputs("Error: No window found for '\(appName)'\n", stderr)
-exit(1)
+guard matches.count == 1 else { exit(1) }
+print(matches[0])

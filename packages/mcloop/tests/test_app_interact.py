@@ -117,8 +117,9 @@ class TestWindowExists:
         "mcloop.app_interact._run_osascript",
         side_effect=RuntimeError("no process"),
     )
-    def test_false_on_error(self, mock_osa):
-        assert app_interact.window_exists("NoApp") is False
+    def test_unavailable_on_error(self, mock_osa):
+        with pytest.raises(RuntimeError, match="no process"):
+            app_interact.window_exists("NoApp")
 
 
 class TestScreenshotWindow:

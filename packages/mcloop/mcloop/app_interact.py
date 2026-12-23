@@ -112,19 +112,20 @@ def list_elements(app_name: str) -> str:
 
 
 def window_exists(app_name: str) -> bool:
-    """Check if an app has at least one window open."""
+    """Return absence only after a successful inspection of the named process."""
     script = (
         f'tell application "System Events"\n'
+        f'  if (count of processes whose name is "{_esc(app_name)}") is not 1 then '
+        f'error "Expected exactly one application process"\n'
         f'  tell process "{_esc(app_name)}"\n'
         f"    count of windows\n"
         f"  end tell\n"
         f"end tell"
     )
-    try:
-        result = _run_osascript(script)
-        return int(result) > 0
-    except (RuntimeError, ValueError):
-        return False
+    result = _run_osascript(script)
+    if not result.isdecimal():
+        raise RuntimeError("Could not determine window count")
+    return int(result) > 0
 
 
 def screenshot_window(app_name: str, output_path: str) -> None:
@@ -142,6 +143,8 @@ def screenshot_window(app_name: str, output_path: str) -> None:
         f"return wid"
     )
     window_id = _run_osascript(wid_script)
+    if not window_id.isdecimal() or int(window_id) <= 0:
+        raise RuntimeError("No valid window ID available")
     try:
         result = subprocess.run(
             ["screencapture", "-l", window_id, output_path],

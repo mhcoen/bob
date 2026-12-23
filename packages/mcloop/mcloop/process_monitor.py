@@ -21,6 +21,7 @@ class GUIResult:
     duration: float  # Wall-clock seconds monitored
     sample_output: str | None = None  # macOS sample if hung
     crash_report: str | None = None  # From DiagnosticReports
+    pid: int | None = None  # Newly observed app, never an existing instance
 
 
 @dataclass
@@ -481,6 +482,7 @@ def run_gui(
     check_interval: float = 1.0,
     settle_seconds: float = 2.0,
     kill_on_return: bool = True,
+    cwd: Path | None = None,
 ) -> GUIResult:
     """Launch a GUI app, monitor for crash or hang.
 
@@ -501,10 +503,12 @@ def run_gui(
         GUIResult with crash/hang status and diagnostics.
     """
     pre_pids = set(pgrep(process_name))
+    pid = None
 
     proc = subprocess.Popen(
         command,
         shell=True,
+        cwd=cwd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -523,6 +527,8 @@ def run_gui(
                 crash_report=crash_rpt,
             )
 
+        if len(new_pids) != 1:
+            raise RuntimeError(f"Ambiguous launch: multiple new {process_name} instances")
         pid = new_pids[0]
 
         while True:
@@ -549,15 +555,15 @@ def run_gui(
             hung=stuck,
             duration=time.monotonic() - start,
             sample_output=sample_out if stuck else None,
+            pid=pid,
         )
     finally:
         if kill_on_return:
             # Kill the actual GUI app (not just the shell wrapper).
             # Only kill PIDs that were NOT running before launch, to avoid
             # killing a pre-existing user instance of the same app.
-            for gui_pid in pgrep(process_name):
-                if gui_pid not in pre_pids:
-                    kill(gui_pid)
+            if pid is not None and pid in pgrep(process_name):
+                kill(pid)
             if proc.poll() is None:
                 proc.terminate()
                 try:

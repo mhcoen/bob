@@ -8,12 +8,8 @@
 #
 # Requires Screen Recording permission (granted once via System Preferences).
 #
-# Window capture strategy:
-#   1. Try Quartz CGWindowListCopyWindowInfo via cgwindowid helper
-#      (gets the real CG window number for screencapture -l).
-#   2. Try System Events AX window ID (works for most AppKit apps).
-#   3. Fall back to screencapture -R using AX position/size
-#      (captures screen region — may include overlapping windows).
+# Name-only captures are diagnostic. --launch pins the new process and binary.
+# Never substitute a desktop rectangle when isolated capture is unavailable.
 
 set -euo pipefail
 
@@ -39,98 +35,62 @@ done
 # then next to the mcloop package's bin/appshot.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CGWINDOWID="$SCRIPT_DIR/cgwindowid"
-if [[ ! -f "$CGWINDOWID" && ! -f "$CGWINDOWID.swift" ]]; then
+if [[ ! -f "$CGWINDOWID.swift" ]]; then
     MCLOOP_BIN=$(python3 -c "import mcloop, pathlib; print(pathlib.Path(mcloop.__file__).resolve().parent.parent / 'bin')" 2>/dev/null || true)
     if [[ -n "$MCLOOP_BIN" ]]; then
         CGWINDOWID="$MCLOOP_BIN/cgwindowid"
     fi
 fi
 
-# Compile cgwindowid helper if needed.
-if [[ ! -x "$CGWINDOWID" ]] || [[ "$CGWINDOWID.swift" -nt "$CGWINDOWID" ]]; then
-    if [[ -f "$CGWINDOWID.swift" ]]; then
-        swiftc -O "$CGWINDOWID.swift" -o "$CGWINDOWID" 2>/dev/null || true
-    fi
-fi
+# The old bundled helper only returns a window number. Build the identity
+# query privately and never replace the packaged executable in a checkout.
+umask 077
+work=$(mktemp -d)
+trap 'rm -f "$work/lookup" "$work/window.png"; rmdir "$work"' EXIT
+swiftc "$CGWINDOWID.swift" -o "$work/lookup"
 
-# Launch the app if requested and not already running
 if [[ -n "$LAUNCH" ]]; then
-    if ! pgrep -xq "$APP_NAME"; then
-        open "$LAUNCH" &
+    if [[ -d "$LAUNCH" ]]; then
+        executable=$(plutil -extract CFBundleExecutable raw "$LAUNCH/Contents/Info.plist")
+        LAUNCH="$LAUNCH/Contents/MacOS/$executable"
     fi
+    [[ -x "$LAUNCH" && -f "$LAUNCH" ]] || { echo "Invalid launch path" >&2; exit 1; }
+    "$LAUNCH" </dev/null >/dev/null 2>&1 &
+    PID=$!
+    # Setup scripts frequently target an app by name. Do not run one if
+    # there is a pre-existing instance with that name.
+    if [[ -n "$SETUP" ]] && pgrep -x "$APP_NAME" | grep -qvx "$PID"; then
+        echo "Ambiguous setup target" >&2
+        exit 1
+    fi
+else
+    PID=""
 fi
 
-# try_capture FLAG VALUE — run screencapture, echo+exit on success.
-try_capture() {
-    screencapture "$1" "$2" -o "$OUTPUT"
-    if [[ -f "$OUTPUT" ]]; then
-        echo "$OUTPUT"
-        exit 0
-    fi
+lookup() {
+    "$work/lookup" --identity "$APP_NAME" "$PID" "$LAUNCH"
 }
 
-# Wait for the window to appear using Quartz or AX.
-ELAPSED=0
-CG_ID=""
-while [[ $ELAPSED -lt $TIMEOUT ]]; do
-    # Prefer Quartz detection (fastest, most reliable).
-    if [[ -x "$CGWINDOWID" ]]; then
-        CG_ID=$("$CGWINDOWID" "$APP_NAME" 2>/dev/null || true)
-        if [[ -n "$CG_ID" ]]; then break; fi
-    else
-        # Fall back to AX detection.
-        AX_CHECK=$(osascript -e "tell application \"System Events\" to return name of first window of process \"$APP_NAME\"" 2>/dev/null || true)
-        if [[ -n "$AX_CHECK" ]]; then break; fi
+deadline=$((SECONDS + TIMEOUT))
+while ! identity=$(lookup); do
+    if (( SECONDS >= deadline )); then
+        echo "No unique window for '$APP_NAME' within ${TIMEOUT}s" >&2
+        exit 1
     fi
     sleep 0.5
-    ELAPSED=$((ELAPSED + 1))
 done
+[[ "$identity" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || exit 1
 
-if [[ -z "$CG_ID" && -z "${AX_CHECK:-}" ]]; then
-    echo "Error: No window found for '$APP_NAME' after ${TIMEOUT}s" >&2
-    exit 1
-fi
-
-# Bring window to front
-osascript -e "tell application \"System Events\" to set frontmost of process \"$APP_NAME\" to true" 2>/dev/null || true
-
-# Run optional setup script (e.g., navigate to a specific state)
 if [[ -n "$SETUP" ]]; then
-    osascript -e "$SETUP" 2>/dev/null || true
+    osascript -e "$SETUP"
 fi
-
-# Wait for rendering
 sleep "$WAIT_AFTER"
 
+# Setup may have closed or replaced the window. Reject stale images, failed
+# captures and ownership changes before publishing the output.
+[[ "$(lookup)" == "$identity" ]] || exit 1
+screencapture -l "${identity#*:}" -o "$work/window.png"
+[[ -s "$work/window.png" && "$(lookup)" == "$identity" ]] || exit 1
 mkdir -p "$(dirname "$OUTPUT")"
-
-# Strategy 1: Quartz CG window number (best — isolated window capture).
-# Reuse CG_ID from the wait loop if available.
-if [[ -n "$CG_ID" ]]; then
-    try_capture -l "$CG_ID"
-fi
-
-# Strategy 2 & 3: Query AX once for id, position, and size.
-AX_INFO=$(osascript -e "
-    tell application \"System Events\"
-        set w to first window of process \"$APP_NAME\"
-        return {id of w, position of w, size of w}
-    end tell
-" 2>/dev/null || true)
-
-if [[ -n "$AX_INFO" ]]; then
-    # AX_INFO looks like: "12345, 100, 200, 800, 600"
-    AX_ID=$(echo "$AX_INFO" | cut -d',' -f1 | tr -d ' ')
-    # Strategy 2: AX window ID.
-    if [[ -n "$AX_ID" ]]; then
-        try_capture -l "$AX_ID"
-    fi
-    # Strategy 3: Region capture (degraded — may include overlap).
-    RECT=$(echo "$AX_INFO" | cut -d',' -f2- | tr -d ' ')
-    if [[ -n "$RECT" ]]; then
-        try_capture -R "$RECT"
-    fi
-fi
-
-echo "Error: All capture strategies failed for '$APP_NAME'" >&2
-exit 1
+mv -f "$work/window.png" "$OUTPUT"
+echo "$OUTPUT"
