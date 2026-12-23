@@ -1,0 +1,481 @@
+"""Local Bob run protocol. The controller side depends only on the standard library.
+
+One private directory per Bob project, outside the checkout. One writer (the
+worker) publishes state after launch. The app posts single-use, addressed
+decisions. Closing the window never closes the worker's lease.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from uuid import uuid4
+
+VERSION = 1
+ACTIVE = ("starting", "running", "waiting")
+MODES = ("one", "stage", "all", "verify")
+CLIENTS = ("claude", "codex")
+
+
+def store(path: Path, data: dict) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
+        json.dump(data, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, path)
+
+
+def load(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("Invalid Bob run state.")
+    return value
+
+
+def note_path(folder: Path, run: dict) -> Path:
+    return folder / f"note-{run['id']}-{run.get('notes', 0)}"
+
+
+def instruction(value: str) -> str:
+    if not isinstance(value, str) or len(value) > 8000 or "\0" in value:
+        raise ValueError("Use up to 8,000 characters for the next edit.")
+    return value.strip()
+
+
+def status(folder: Path) -> dict:
+    data = load(folder / "state")
+    if not data:
+        return {}
+    if data["state"] in ACTIVE:
+        try:
+            with (folder / "lease").open("rb") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            data = load(folder / "state")
+            if data["state"] in ACTIVE:
+                data = dict(
+                    data,
+                    state="lost",
+                    question=None,
+                    detail="Worker exited unexpectedly. Inspect recovery before restarting.",
+                )
+        data["interrupting"] = (folder / ("interrupt-" + data["id"])).is_file()
+    data["notePending"] = note_path(folder, data).is_file()
+    return data
+
+
+def control(folder: Path, packet: dict, current: dict) -> None:
+    if not current or current["id"] != packet.get("run") or current["state"] not in ACTIVE:
+        raise ValueError("The run changed. Refresh McLoop.")
+    if packet["op"] == "guide_run":
+        note = instruction(packet.get("text", ""))
+        path = note_path(folder, current)
+        if current["mode"] == "verify" or not note:
+            raise ValueError("Give the next editor an instruction.")
+        if packet.get("notes") != current.get("notes", 0) or path.exists():
+            raise ValueError("The queue changed. Check McLoop before adding another instruction.")
+        store(path, {"text": note})
+        return
+    if packet["op"] == "interrupt":
+        (folder / ("interrupt-" + current["id"])).touch(mode=0o600, exist_ok=True)
+        return
+    question = current.get("question")
+    if not question or packet.get("question") != question["id"]:
+        raise ValueError("This question is no longer pending.")
+    choice, text = packet.get("choice"), packet.get("text", "")
+    if choice not in question["choices"] or not isinstance(text, str) or len(text) > 8000:
+        raise ValueError("Select an available response.")
+    if question["kind"] == "observe" and choice != "pending" and not text.strip():
+        raise ValueError("Describe what you observed first.")
+    path = folder / ("answer-" + question["id"])
+    result = dict(choice=choice, text=text.strip())
+    # All app requests are serialized by the room transaction. The worker
+    # never reuses a question ID or reads an answer for another question.
+    if path.exists() and load(path) != result:
+        raise ValueError("An answer was already recorded.")
+    store(path, result)
+
+
+def environment() -> dict:
+    env = {
+        k: os.environ[k]
+        for k in ("HOME", "PATH", "TMPDIR", "LANG", "SSH_AUTH_SOCK")
+        if k in os.environ
+    }
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def git(root: Path, *args: str, optional=False) -> str:
+    try:
+        proc = subprocess.run(
+            [
+                "/usr/bin/git",
+                "--no-optional-locks",
+                "--no-pager",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                *args,
+            ],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=8,
+            env=environment(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Git inspection timed out.") from exc
+    if proc.returncode:
+        if optional:
+            return ""
+        raise ValueError("Cannot inspect Git. Check this project in Terminal.")
+    return proc.stdout.decode(errors="replace").rstrip()
+
+
+def changes(root: Path, revision: str = "") -> str:
+    if not (root / ".git").exists() or git(root, "rev-parse", "--show-prefix"):
+        raise ValueError("No Git checkout at this project root.")
+    if not revision and not git(root, "rev-parse", "--verify", "HEAD", optional=True):
+        return "No commits yet."
+    if revision:
+        if not re.fullmatch(r"[0-9a-f]{7,40}", revision):
+            raise ValueError("Choose a recorded commit.")
+        args = ("show", "--format=short", "--no-ext-diff", "--no-textconv", revision, "--")
+    else:
+        args = ("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--")
+    diff = git(root, *args)
+    return diff[:64000] + ("\n… Truncated at 64,000 characters." if len(diff) > 64000 else "")
+
+
+def fingerprint(root: Path, prior: str) -> dict:
+    """Read run inputs only when the operator requests a launch preview."""
+    create = not (root / ".git").exists()
+    if (
+        (root / ".git").is_symlink()
+        or (create and any((parent / ".git").exists() for parent in root.parents))
+        or (not create and git(root, "rev-parse", "--show-prefix"))
+    ):
+        raise ValueError("Use the repository root. McLoop cannot commit outside this project.")
+    if any((root / name).is_symlink() for name in (".mcloop", ".orchestra", "logs")):
+        raise ValueError("Use local directories for McLoop state, Orchestra settings and logs.")
+    info = root.stat()
+    if create:
+        # No git init, no temporary index and no changes on preview.
+        head = remote = upstream = destinations = ""
+        branch = "New local repository"
+        entries = []
+        for folder, dirs, files in os.walk(root):
+            for name in sorted(dirs + files):
+                entries.append(str((Path(folder) / name).relative_to(root)))
+                if name == ".git" or len(entries) > 10000:
+                    raise ValueError(
+                        "Review and initialize this project in Git before starting McLoop."
+                    )
+        lines = ["?? " + name for name in sorted(entries)]
+        status_text = "\n".join(lines)
+    else:
+        head = git(root, "rev-parse", "--verify", "HEAD", optional=True)
+        branch = git(root, "branch", "--show-current")
+        if not branch:
+            raise ValueError("Check out a branch first.")
+        status_text = git(root, "status", "--porcelain=v1", "--untracked-files=all")
+        remote = git(root, "remote")
+        upstream = git(root, "rev-parse", "--abbrev-ref", "@{upstream}", optional=True)
+        destinations = git(root, "remote", "-v")
+        lines = git(
+            root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"
+        ).split("\0")
+    identity = [
+        str(root),
+        info.st_dev,
+        info.st_ino,
+        prior,
+        head,
+        branch,
+        status_text,
+        remote,
+        upstream,
+        destinations,
+    ]
+    checksum = hashlib.sha256(json.dumps(identity).encode())
+    for path in [
+        root / k
+        for k in (
+            "PLAN.md",
+            "BUGS.md",
+            "SPEC.md",
+            "SOFTWARE_DESIGN.md",
+            "mcloop.json",
+            ".orchestra/config.json",
+            ".mcloop/config.json",
+            ".mcloop/errors.json",
+            ".mcloop/task-baseline",
+            ".mcloop/interrupted.json",
+        )
+    ] + [Path.home() / ".mcloop/config.json", Path.home() / ".orchestra/config.json"]:
+        if path.is_symlink():
+            raise ValueError(f"Inspect the symbolic link for {path.name} before running.")
+        if path.exists():
+            if not path.is_file() or path.stat().st_size > 8 << 20:
+                raise ValueError(f"Cannot verify {path.name} safely.")
+            checksum.update(path.name.encode() + b"\0" + path.read_bytes())
+    # Include content changes even if a dirty path retains the same Git status.
+    for line in lines:
+        if not line:
+            continue
+        path = root / line[3:]
+        if path.exists() or path.is_symlink():
+            st = path.lstat()
+            checksum.update(repr((line, st.st_ino, st.st_size, st.st_mtime_ns)).encode())
+    return dict(
+        branch=branch,
+        create=create,
+        head=head[:12],
+        upstream=upstream,
+        remotes=remote.splitlines(),
+        dirty=status_text[:6000],
+        token=checksum.hexdigest(),
+        path=str(root),
+    )
+
+
+def start(folder: Path, root: Path, python: Path, preview: dict, packet: dict) -> dict:
+    if packet.get("token") != preview["token"] or packet.get("confirm") is not True:
+        raise ValueError("The checkout or run changed. Review the launch again.")
+    mode, client = packet.get("mode"), packet.get("client")
+    if not preview["head"] and (mode == "verify" or packet.get("initial") is not True):
+        raise ValueError("Review and approve the initial Git commit first.")
+    if mode not in MODES or client not in CLIENTS:
+        raise ValueError("Choose a run scope and subscription.")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    with (folder / "lease").open("a") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("A worker already owns this project.") from exc
+        previous = load(folder / "state")
+        if packet.get("previous") != previous.get("id", ""):
+            raise ValueError("This start was already superseded.")
+        now = time.time()
+        run = dict(
+            version=VERSION,
+            id=uuid4().hex,
+            previous=packet["previous"],
+            token=preview["token"],
+            root=str(root),
+            state="starting",
+            started=now,
+            mode=mode,
+            client=client,
+            retry=packet.get("retry") is True,
+            audit=packet.get("audit") is True,
+            push=bool(preview["remotes"]) and mode != "verify" and packet.get("push") is True,
+            before=preview["head"],
+        )
+        note = instruction(packet.get("instruction", ""))
+        if note and mode != "verify":
+            store(note_path(folder, run), {"text": note})
+        if previous:
+            note_path(folder, previous).unlink(missing_ok=True)
+        store(folder / "state", run)
+        try:
+            proc = subprocess.Popen(
+                [
+                    str(python),
+                    "-IBu",
+                    "-m",
+                    "mcloop.desktop",
+                    str(folder),
+                    run["id"],
+                    str(lease.fileno()),
+                ],
+                cwd=root,
+                env=environment(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                pass_fds=(lease.fileno(),),
+                start_new_session=True,
+            )
+        except OSError:
+            run.update(state="failed", detail="Could not launch the installed Bob engine.")
+            store(folder / "state", run)
+            raise
+        threading.Thread(target=proc.wait, daemon=True).start()
+        return run
+
+
+class Session:
+    def __init__(self, folder, run):
+        self.folder, self.run = folder, run
+        self.output = ""
+        self.last = 0.0
+        self.lock = threading.RLock()
+
+    def publish(self, **fields):
+        with self.lock:
+            self.run.update(fields, output=self.output, updated=time.time())
+            store(self.folder / "state", self.run)
+            self.last = time.monotonic()
+
+    def write(self, text):
+        with self.lock:
+            self.output = (self.output + text)[-12000:]
+            if time.monotonic() - self.last > 1:
+                self.publish()
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+    def watch(self):
+        marker = self.folder / ("interrupt-" + self.run["id"])
+        while True:
+            if marker.exists():
+                self.publish(
+                    detail="Interrupt requested. Check the recovery records before restarting."
+                )
+                os.kill(os.getpid(), signal.SIGINT)
+                return
+            if self.run.get("output") != self.output and time.monotonic() - self.last > 1:
+                self.publish()
+            time.sleep(0.35)
+
+    def editor_note(self, label):
+        path = note_path(self.folder, self.run)
+        note = load(path)
+        if not note:
+            return ""
+        self.publish(notes=self.run.get("notes", 0) + 1, noteTask=label)
+        path.unlink(missing_ok=True)
+        return note["text"]
+
+    def ask(self, kind, title, choices):
+        identity = uuid4().hex
+        question = dict(id=identity, kind=kind, title=title[:6000], choices=choices)
+        self.publish(state="waiting", question=question)
+        path = self.folder / ("answer-" + identity)
+        while not path.is_file():
+            time.sleep(0.2)
+        result = load(path)
+        self.publish(state="running", question=None)
+        path.unlink(missing_ok=True)
+        return result
+
+
+def execute(session):
+    from orchestra import billing
+
+    from mcloop import completion, display, lifecycle, main, review_integration, verify_cmd
+
+    r = session.run
+    root = Path.cwd()
+    if str(root) != r["root"] or fingerprint(root, r["previous"])["token"] != r["token"]:
+        raise ValueError("Checkout changed before startup. Review again.")
+    config = load(Path.home() / ".mcloop/config.json")
+    if any(billing.mode(config, p) != "subscription" for p in ("openai", "anthropic")):
+        raise ValueError("Bob runs require native subscription billing. Check McLoop settings.")
+    if any(
+        os.environ.get(k)
+        for k in (
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "CODEX_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "OPENROUTER_API_KEY",
+        )
+    ):
+        raise ValueError("Unexpected API credentials in worker environment.")
+    cli = r["client"]
+    display.operator = session
+    lifecycle.register_atexit_cleanup()
+    try:
+        if r["mode"] == "verify":
+            with completion.project_owner(root):
+                completion.require_reconciled(root)
+                code, detail = verify_cmd.run_verify(root)
+            return ("verified" if code == 0 else "failed"), detail
+        model = subscription_model(config, cli)
+        session.publish(model=model or "Client default")
+        result = main.run_loop(
+            root / "PLAN.md",
+            chain=[main.ChainEntry(cli, model)],
+            cli=cli,
+            stop_after_one=r["mode"] == "one",
+            stop_after_stage=r["mode"] == "stage",
+            no_audit=not r["audit"],
+            retry=r["retry"],
+            no_auto_reauthor=True,
+        )
+        state = {"failure": "failed", "interrupted": "paused", "success": "returned"}.get(
+            result.status, "failed"
+        )
+        return state, result.detail or (
+            "McLoop returned. See the checklist and run summary." if result.ok else result.status
+        )
+    finally:
+        lifecycle.shutdown_lifecycle()
+        review_integration._terminate_reviewers()
+        display.operator = None
+
+
+def subscription_model(config: dict, client: str):
+    for tier in config.get("chain", []):
+        if (
+            not isinstance(tier, dict)
+            or tier.get("cli") != client
+            or not tier.get("enabled", True)
+            or tier.get("executor")
+        ):
+            continue
+        model = tier.get("model", "")
+        if isinstance(model, str) and re.fullmatch(
+            r"(opus|sonnet|haiku|fable|claude-[a-zA-Z0-9.-]+)"
+            if client == "claude"
+            else r"(gpt-[a-zA-Z0-9.-]+|o[134](-[a-zA-Z0-9.-]+)?)",
+            model,
+        ):
+            return model
+    return None
+
+
+def worker():
+    folder = Path(sys.argv[1])
+    run = load(folder / "state")
+    if run["version"] != VERSION or run["id"] != sys.argv[2]:
+        raise ValueError("Wrong McLoop worker identity.")
+    fd = int(sys.argv[3])
+    os.set_inheritable(fd, False)
+    session = Session(folder, run)
+    sys.stdout = sys.stderr = session
+    session.publish(state="running")
+    threading.Thread(target=session.watch, daemon=True).start()
+    try:
+        state, detail = execute(session)
+    except (Exception, SystemExit, KeyboardInterrupt) as exc:
+        state, detail = "failed", f"{type(exc).__name__}: {exc}"
+    session.publish(state=state, detail=str(detail)[:1600], ended=time.time(), question=None)
+
+
+if __name__ == "__main__":
+    worker()
