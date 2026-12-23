@@ -9,6 +9,8 @@ detects new files and appends tasks for anything missing.
 
 ## Source files
 
+- `conversation.py` prepares interactive discussion, interview, draft and critique instructions for Bob and checks basic specification headings without model or file access.
+
 ### duplo/ (package)
 
 - `plan_revision.py`: Implements `duplo revise-plan` from a stopped project.
