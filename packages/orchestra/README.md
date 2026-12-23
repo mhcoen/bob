@@ -91,8 +91,9 @@ schema are self-contained.
 
 Orchestra does not necessarily call model APIs directly. It can
 drive CLI tools the user already has installed and pays for. The
-shipped adapter set today is Claude Code (subscription billing, no
-API tokens) and Codex (ChatGPT subscription, no API tokens). Any
+Claude Code and Codex adapters use subscriptions by default. See
+[Bob's billing choices](../../README.md#choosing-how-to-pay-for-model-access)
+for the one-run flag and per-provider user defaults. Any
 role in any workflow, a Council panelist, a draft-then-adjudicate
 drafter, anything, binds to either by name. Set `adapter` to
 `claude_code_text` or `claude_code_agent` for Claude Code, or

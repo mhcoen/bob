@@ -761,7 +761,17 @@ def _dispatch_verb(
 
 
 def main(argv: list[str] | None = None) -> int:
-    raw_args = list(sys.argv[1:] if argv is None else argv)
+    from orchestra.billing import BillingError, billing_args
+
+    try:
+        with billing_args(list(sys.argv[1:] if argv is None else argv)) as args:
+            return _cli_main(args)
+    except BillingError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _cli_main(raw_args: list[str]) -> int:
 
     progress_cb: ProgressCallback = stderr_reporter(activity_getter=get_activity_with_age)
 

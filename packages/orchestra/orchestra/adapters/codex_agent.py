@@ -11,7 +11,7 @@ analogue of Claude Code's ``--allowedTools`` override flows through the
 per call.
 
 Subprocess invocation patterns (env passthrough including the
-``OPENAI_API_KEY`` mapping for ``cli="codex"`` billing, stream capture,
+``CODEX_API_KEY`` mapping for ``cli="codex"`` billing, stream capture,
 log file format, watchdog, timeout) are lifted from
 ``mcloop/runner.py`` via ``orchestra.adapters._subprocess``. The
 ``changed_files`` detection helper is shared with

@@ -17,7 +17,7 @@ prompt the user is not there to answer. Codex 0.128 deprecated the
 so the adapter no longer uses it.
 
 Subprocess invocation patterns (env passthrough including the
-``OPENAI_API_KEY`` mapping for ``cli="codex"`` billing, stream capture,
+``CODEX_API_KEY`` mapping for ``cli="codex"`` billing, stream capture,
 log file format, watchdog, timeout) are lifted from
 ``mcloop/runner.py`` via ``orchestra.adapters._subprocess``.
 

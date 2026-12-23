@@ -333,6 +333,9 @@ def _fake_subprocess_run(*args: Any, **kwargs: Any) -> Any:
     cmd = args[0] if args else kwargs.get("args")
     if cmd is None:
         cmd = []
+    if cmd[:2] == ["claude", "auth"]:
+        status = dict(loggedIn=True, authMethod="claude.ai", apiProvider="firstParty", subscriptionType="pro")
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(status), "")
     return subprocess.CompletedProcess(
         args=cmd,
         returncode=0,
@@ -595,6 +598,7 @@ def test_parity_code_edit_provider_env(
     is replaced with a stub that returns an empty dict, and a sentinel
     asserts the patch was actually applied by every call site.
     """
+    monkeypatch.setattr("orchestra.billing._run_provider", "openai")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-or-key-1234")
 
     stub_call_count = 0

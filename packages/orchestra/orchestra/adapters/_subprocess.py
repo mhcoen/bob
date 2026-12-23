@@ -1,7 +1,6 @@
 """Subprocess invocation, output capture, and logging helpers.
 
-Lifted from ``mcloop/runner.py`` so the two real adapters in this
-package preserve mcloop's runtime behavior bit-for-bit:
+Orchestra, McLoop and Duplo share the environment and provider rules here.
 
 - minimal environment via ``PASSTHROUGH_VARS`` plus billing-mode
   injection (``api``, ``openrouter``) and third-party model provider
@@ -40,9 +39,9 @@ from typing import Any
 
 from bob_tools.timing import approval_waiting, observe_approvals
 
-# Minimal environment passed to CLI subprocesses. Matches mcloop's
-# _PASSTHROUGH_VARS exactly so behavior is identical at the parity
-# layer. RTK_* are kept because mcloop's tee tooling looks for them.
+from orchestra import billing
+
+# Shared with McLoop and Duplo. Never inherit the whole parent environment.
 PASSTHROUGH_VARS: frozenset[str] = frozenset(
     {
         "PATH",
@@ -80,15 +79,7 @@ PASSTHROUGH_VARS: frozenset[str] = frozenset(
     }
 )
 
-# Map from CLI name to the env var that gates API vs subscription
-# billing. Lifted from mcloop's ``_BILLING_KEY``.
-BILLING_KEY: dict[str, str] = {
-    "claude": "ANTHROPIC_API_KEY",
-    "codex": "OPENAI_API_KEY",
-}
-
-# Short third-party model aliases routed through the OpenRouter
-# provider. Lifted from mcloop's ``_MODEL_PROVIDERS``.
+# Short third-party model aliases.
 MODEL_PROVIDERS: dict[str, str] = {
     "deepseek-v4-pro": "deepseek",
     "deepseek-v4-flash": "deepseek",
@@ -97,9 +88,8 @@ MODEL_PROVIDERS: dict[str, str] = {
     "kimi-k2.6": "moonshotai",
 }
 
-# Provider prefixes recognized in fully-qualified model slugs. Lifted
-# from mcloop's ``_THIRD_PARTY_PREFIXES``.
-THIRD_PARTY_PREFIXES: tuple[str, ...] = ("deepseek/", "moonshotai/", "openai/", "z-ai/")
+# Provider prefixes recognized in fully-qualified model slugs.
+THIRD_PARTY_PREFIXES: tuple[str, ...] = ("deepseek/", "moonshotai/", "openai/", "anthropic/", "z-ai/")
 
 DEFAULT_PROVIDER_BASE_URL: str = "https://openrouter.ai/api"
 
@@ -325,8 +315,7 @@ def _record_activity_from_line(line: str) -> None:
 
 
 # --------------------------------------------------------------------
-# Environment construction (mirrors mcloop's _build_session_env and
-# _apply_provider_env)
+# Environment construction
 # --------------------------------------------------------------------
 
 
@@ -386,7 +375,6 @@ def provider_for_model(model: str) -> str | None:
 def provider_model_slug(model: str) -> str:
     """Expand a short alias (``kimi-k3``) to its provider slug.
 
-    Lifted from mcloop's ``_provider_model_slug``.
     """
     provider = MODEL_PROVIDERS.get(model)
     if provider and not model.startswith(provider + "/"):
@@ -402,7 +390,7 @@ def apply_provider_env(
     """Mutate ``env`` with third-party provider variables for ``model``.
 
     No-op when ``model`` is empty or refers to a native Anthropic or
-    Codex model. Lifted from mcloop's ``_apply_provider_env``.
+    Codex model.
 
     The ``executor`` config dict supports these keys:
 
@@ -421,22 +409,29 @@ def apply_provider_env(
       ``~/.claude-kimi`` or ``~/.claude-deepseek`` to prevent
       cross-contamination of conversation history, MCP configs, and
       permissions state across providers.
-    - ``env_overrides`` (dict): raw key/value pairs applied LAST (after
-      every routing variable), for native and third-party models alike.
-      Parity with mcloop's ``_apply_provider_env`` -- silently dropping
-      them here meant the same ~/.mcloop/config.json executor block
-      routed a session differently depending on which backend ran it.
+    - ``env_overrides`` permits tool search, thinking settings and a third-party profile.
     """
     config = executor or {}
-    env_overrides = config.get("env_overrides") or {}
-    if not isinstance(env_overrides, dict):
-        env_overrides = {}
-    if provider_for_model(model) is None:
-        for key, value in env_overrides.items():
-            env[str(key)] = str(value)
+    routed = provider_for_model(model) is not None
+    overrides = config.get("env_overrides") or {}
+    if isinstance(overrides, dict):
+        allowed = {"ENABLE_TOOL_SEARCH", "DISABLE_INTERLEAVED_THINKING", "MAX_THINKING_TOKENS"}
+        if routed:
+            allowed.add("CLAUDE_CONFIG_DIR")
+        if set(overrides) - allowed:
+            raise billing.BillingError("Unsupported executor environment override")
+    else:
+        overrides = {}
+    if not routed:
+        env.update({k: str(v) for k, v in overrides.items()})
         return
     base_url = config.get("base_url") or DEFAULT_PROVIDER_BASE_URL
     auth_token_env = config.get("auth_token_env", "OPENROUTER_API_KEY")
+    billing.check_routed_model(_load_mcloop_config(), model, base_url)
+    if not isinstance(auth_token_env, str) or auth_token_env.upper().startswith(
+        ("OPENAI_", "ANTHROPIC_", "CODEX_", "CLAUDE_")
+    ):
+        raise billing.BillingError("Use the third-party provider's own credential")
     auth_token = os.environ.get(auth_token_env, "")
     use_slug_model = config.get("use_slug_model", True)
     slug = provider_model_slug(model) if use_slug_model else model
@@ -455,8 +450,29 @@ def apply_provider_env(
     claude_config_dir = config.get("claude_config_dir")
     if claude_config_dir:
         env["CLAUDE_CONFIG_DIR"] = os.path.expanduser(str(claude_config_dir))
-    for key, value in env_overrides.items():
-        env[str(key)] = str(value)
+    env.update({k: str(v) for k, v in overrides.items()})
+
+
+def base_session_env(config: dict[str, Any], cli: str, task_label: str = "") -> dict[str, str]:
+    """Select at most one native credential from an explicit user decision."""
+    env = {k: os.environ[k] for k in PASSTHROUGH_VARS if k in os.environ}
+    if task_label:
+        env["MCLOOP_TASK_LABEL"] = task_label
+    if cli not in billing.PROVIDERS:
+        return env
+    choice = billing.mode(config, billing.PROVIDERS[cli])
+    if choice == "api":
+        if cli == "codex":
+            env["CODEX_API_KEY"] = billing.credential("CODEX_API_KEY", "OPENAI_API_KEY")
+        else:
+            env["ANTHROPIC_API_KEY"] = billing.credential("ANTHROPIC_API_KEY")
+    elif choice == "openrouter":
+        if cli != "claude":
+            raise billing.BillingError("Use a routed Claude Code model for OpenRouter")
+        env["ANTHROPIC_BASE_URL"] = DEFAULT_PROVIDER_BASE_URL
+        env["ANTHROPIC_AUTH_TOKEN"] = billing.credential("OPENROUTER_API_KEY")
+        env["ANTHROPIC_API_KEY"] = ""
+    return env
 
 
 def build_session_env(
@@ -466,30 +482,10 @@ def build_session_env(
     model: str | None = None,
     executor_config: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """Build a minimal environment for a CLI subprocess.
-
-    Mirrors mcloop's ``_build_session_env`` plus the per-model provider
-    routing applied at command-build time in mcloop's ``_build_command``.
-    Reads ``~/.mcloop/config.json`` for billing mode (``api`` or
-    ``openrouter``). Applies third-party provider env when the model
-    resolves to a non-native slug.
-    """
-    env = {k: v for k, v in os.environ.items() if k in PASSTHROUGH_VARS}
-    if task_label:
-        env["MCLOOP_TASK_LABEL"] = task_label
-    config = _load_mcloop_config()
-    billing = config.get("billing")
-    if billing == "api":
-        key_name = BILLING_KEY.get(cli, "")
-        if key_name and key_name in os.environ:
-            env[key_name] = os.environ[key_name]
-    elif billing == "openrouter":
-        env["ANTHROPIC_BASE_URL"] = DEFAULT_PROVIDER_BASE_URL
-        or_key = os.environ.get("OPENROUTER_API_KEY", "")
-        if or_key:
-            env["ANTHROPIC_AUTH_TOKEN"] = or_key
-        env["ANTHROPIC_API_KEY"] = ""
-    if model:
+    """Resolve the actual provider before selecting any credential."""
+    routed = cli == "claude" and provider_for_model(model or "") is not None
+    env = base_session_env(_load_mcloop_config(), "provider" if routed else cli, task_label)
+    if model and cli == "claude":
         # Mirror mcloop's runner: when the caller has not supplied an
         # explicit executor_config, fall back to the executor section
         # of ~/.mcloop/config.json so DeepSeek, Kimi, OpenRouter, and
@@ -542,6 +538,7 @@ def _start_watchdog(parent_pid: int, pgid: int, pid_file: Path) -> subprocess.Po
             f"rm -f {shlex.quote(str(pid_file))}",
         ],
         start_new_session=True,
+        env={"PATH": os.defpath},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -1010,6 +1007,8 @@ def run_session(
     stdin_text: str | None = None
     if stdin_bytes is not None:
         stdin_text = stdin_bytes.decode("utf-8")
+    billing.verify_login(cmd[0], env, cwd)
+    cmd = billing.client_command(cmd, env)
     session = SessionState()
     previous = _current_session()
     _set_current_session(session)

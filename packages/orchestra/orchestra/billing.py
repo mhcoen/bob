@@ -1,0 +1,161 @@
+"""User-only billing choices shared by Bob's CLI launchers."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+from urllib.parse import urlsplit
+
+PROVIDERS = {"claude": "anthropic", "codex": "openai"}
+# Set only around a top-level CLI invocation. Worker threads share this choice.
+# An environment variable or a project file must never grant permission.
+_run_provider: str | None = None
+
+
+class BillingError(ValueError):
+    """Stop before dispatch when the selected route cannot be honored."""
+
+
+@contextmanager
+def billing_args(args: list[str]) -> Iterator[list[str]]:
+    """Consume only a leading, explicit CLI switch, never text inside a prompt."""
+    global _run_provider
+    if args[:1] != ["--api-for-run"]:
+        yield args
+        return
+    if len(args) < 2 or args[1] not in PROVIDERS.values() or _run_provider is not None:
+        raise SystemExit("Expected --api-for-run openai or --api-for-run anthropic")
+    print(f"API billing authorized for {args[1]} for this run, including retries.", file=sys.stderr)
+    _run_provider = args[1]
+    try:
+        yield args[2:]
+    finally:
+        _run_provider = None
+
+
+@contextmanager
+def cli_billing() -> Iterator[None]:
+    original = sys.argv
+    with billing_args(original[1:]) as args:
+        try:
+            sys.argv = [original[0], *args]
+            yield
+        finally:
+            sys.argv = original
+
+
+def mode(config: dict[str, Any], provider: str) -> str:
+    if _run_provider == provider:
+        return "api"
+    value = config.get("billing", "subscription")
+    if isinstance(value, dict):
+        value = value.get(provider, "subscription")
+    if value not in ("subscription", "api", "openrouter"):
+        raise BillingError(f"Unknown billing choice for {provider}")
+    return value
+
+
+def check_routed_model(
+    config: dict[str, Any], model: str, base_url: str = "", key_name: str = ""
+) -> None:
+    """Check the actual provider, including known REST and intermediary routes."""
+    name = model.strip().lower()
+    host = urlsplit(base_url).hostname
+    for provider, domain, prefixes in (
+        ("openai", "api.openai.com", ("openai/", "gpt-", "o1-", "o3-", "o4-")),
+        ("anthropic", "api.anthropic.com", ("anthropic/", "claude-")),
+    ):
+        direct = host == domain
+        choice = mode(config, provider)
+        if (direct and choice != "api") or (name.startswith(prefixes) and choice == "subscription"):
+            raise BillingError(f"Metered {provider} model requires explicit API authorization")
+    if key_name.upper().startswith(("OPENAI_", "ANTHROPIC_", "CODEX_", "CLAUDE_")):
+        expected = {"OPENAI_API_KEY": "api.openai.com", "ANTHROPIC_API_KEY": "api.anthropic.com"}
+        if (
+            key_name not in expected
+            or host != expected[key_name]
+            or urlsplit(base_url).scheme != "https"
+        ):
+            raise BillingError("Provider credentials cannot be forwarded to this route")
+
+
+def credential(*keys: str) -> str:
+    for key in keys:
+        value = os.environ.get(key, "")
+        if value.strip():
+            return value
+    raise BillingError(f"Missing {' or '.join(keys)} for the selected billing route")
+
+
+def client_command(cmd: list[str], env: dict[str, str]) -> list[str]:
+    """Keep native Codex on OpenAI and pin subscription calls to ChatGPT."""
+    if os.path.basename(cmd[0]) != "codex":
+        return cmd
+    options = ["-c", 'model_provider="openai"']
+    if not env.get("CODEX_API_KEY"):
+        options.extend(["-c", 'forced_login_method="chatgpt"'])
+    return [cmd[0], *options, *cmd[1:]]
+
+
+def verify_login(cli: str, env: dict[str, str], cwd: str | os.PathLike[str] | None = None) -> None:
+    """Verify the same native subscription environment immediately before dispatch."""
+    from orchestra.adapters._subprocess import _load_mcloop_config
+
+    cli = os.path.basename(cli)
+    if cli not in PROVIDERS:
+        return
+    # Prepared calls can outlive a CLI authorization. Recheck before each launch.
+    config = _load_mcloop_config()
+    choice = mode(config, PROVIDERS[cli])
+    if cli == "claude" and env.get("ANTHROPIC_BASE_URL"):
+        if not env.get("ANTHROPIC_AUTH_TOKEN"):
+            raise BillingError("Missing credentials for the selected model provider")
+        model = env.get("ANTHROPIC_MODEL", "")
+        if not model and choice != "openrouter":
+            raise BillingError("OpenRouter authorization expired")
+        check_routed_model(config, model, env["ANTHROPIC_BASE_URL"])
+        return
+    api_key = "CODEX_API_KEY" if cli == "codex" else "ANTHROPIC_API_KEY"
+    if choice == "api" and env.get(api_key):
+        return
+    if choice != "subscription" or env.get(api_key):
+        raise BillingError("Billing choice changed before dispatch")
+    if cli == "codex":
+        args = ["codex", "login", "status"]
+    else:
+        args = ["claude", "auth", "status", "--json"]
+    try:
+        result = subprocess.run(
+            args,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode == 0:
+            if cli == "codex":
+                status = (result.stdout + "\n" + result.stderr).strip()
+                if status == "Logged in using ChatGPT":
+                    return
+            else:
+                info = json.loads(result.stdout)
+                if (
+                    isinstance(info, dict)
+                    and info.get("loggedIn") is True
+                    and info.get("authMethod") == "claude.ai"
+                    and info.get("apiProvider") == "firstParty"
+                    and not info.get("apiKeySource")
+                    and info.get("subscriptionType") in ("max", "pro", "team", "enterprise")
+                ):
+                    return
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    raise BillingError(f"{cli} subscription login unverified. No model request sent.")
