@@ -126,7 +126,7 @@ def _drive_one_success(
         exit_code=0,
         log_path=plan_md.parent / "logs" / "task.log",
     )
-    check_passed = MagicMock(passed=True, output="", command="", failures=())
+    check_passed = MagicMock(passed=True, output="", command="pytest", failures=())
 
     if capture_summary_into is None:
         _summary_patch = patch("mcloop.main.write_run_summary")

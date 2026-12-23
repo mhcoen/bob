@@ -53,12 +53,14 @@ def _is_ephemeral_error_source(project_dir: Path, source_file: object) -> bool:
 def _check_errors_json(
     project_dir: Path,
     model: str | None = None,
+    *,
+    diagnosed: list[bytes] | None = None,
 ) -> bool:
     """Check for .mcloop/errors.json and prompt the user to fix bugs.
 
     Reads the error file, prints a summary, and asks the user whether
     to run diagnostic sessions and insert fix tasks into a ``## Bugs``
-    section of PLAN.md. Returns True if tasks were added, no errors
+    section of BUGS.md. Returns True if tasks were added, no errors
     were found, or the user declined (so the run continues without
     fixing bugs). Returns False if all errors are unresolvable or
     input was interrupted (EOFError/KeyboardInterrupt).
@@ -72,11 +74,16 @@ def _check_errors_json(
     if not errors_path.is_file():
         return True
     try:
-        entries = _json.loads(errors_path.read_text())
-    except (OSError, _json.JSONDecodeError):
+        original = errors_path.read_bytes()
+        entries = _json.loads(original)
+    except (OSError, ValueError):
         return True
     if not isinstance(entries, list) or not entries:
         return True
+
+    if not all(isinstance(entry, dict) for entry in entries):
+        print(formatting.error_msg("Inspect malformed .mcloop/errors.json."), flush=True)
+        return False
 
     skipped_ephemeral = [
         entry
@@ -94,7 +101,10 @@ def _check_errors_json(
             )
         ]
         try:
-            errors_path.write_text(_json.dumps(entries, indent=2))
+            if errors_path.read_bytes() != original:
+                return False
+            original = _json.dumps(entries, indent=2).encode()
+            errors_path.write_bytes(original)
         except OSError:
             pass
         print(
@@ -173,14 +183,27 @@ def _check_errors_json(
 
     # Ask user
     try:
-        answer = input("\nFix these bugs before continuing? [Y/n] ")
+        from mcloop import display
+
+        if display.operator:
+            question = display.operator.ask(
+                "crashes",
+                f"Diagnose {len(resolvable)} crash report(s) before continuing? "
+                "This sends crash details, source and recent Git history to the diagnostic model.",
+                ["diagnose", "skip", "cancel"],
+            )
+            if question["choice"] == "cancel":
+                return False
+            answer = "yes" if question["choice"] == "diagnose" else "no"
+        else:
+            answer = input("\nFix these bugs before continuing? [Y/n] ")
     except (EOFError, KeyboardInterrupt):
         print(flush=True)
         return False
     if answer.strip().lower() in ("n", "no"):
         return True
 
-    # Prepend fix tasks to PLAN.md
+    # Diagnosis needs the project plan. Repairs go into BUGS.md.
     plan_path = project_dir / "PLAN.md"
     if not plan_path.is_file():
         print(
@@ -267,13 +290,22 @@ def _check_errors_json(
 
     # Write back updated entries (resolvable + unresolvable)
     try:
-        errors_path.write_text(_json.dumps(resolvable + unresolvable, indent=2))
+        if errors_path.read_bytes() != original:
+            print(
+                formatting.error_msg("Crash reports changed during diagnosis. Review them again."),
+                flush=True,
+            )
+            return False
+        updated = _json.dumps(resolvable + unresolvable, indent=2).encode()
+        errors_path.write_bytes(updated)
+        if diagnosed is not None and not unresolvable:
+            diagnosed.append(updated)
     except OSError:
-        pass
+        return False
 
     # Insert tasks into BUGS.md
     bugs_path = project_dir / "BUGS.md"
-    _insert_bugs_section(bugs_path, task_lines)
+    _insert_bugs_section(bugs_path, [" ".join(line.splitlines()) for line in task_lines])
 
     print(
         formatting.system_msg(f"Added {len(resolvable)} fix task(s) to BUGS.md"),

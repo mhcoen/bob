@@ -269,7 +269,15 @@ def _check_interrupted(
         )
 
     try:
-        choice = input("  > ").strip().lower()
+        from mcloop import display
+
+        if display.operator:
+            decision = display.operator.ask(
+                "resume", f"Interrupted during {phase}: {text}", ["retry", "quit"]
+            )
+            choice = "r" if decision["choice"] == "retry" else "q"
+        else:
+            choice = input("  > ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         choice = "q"
 

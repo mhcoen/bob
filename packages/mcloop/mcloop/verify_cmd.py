@@ -76,7 +76,9 @@ def run_verify(project_dir: str | Path) -> tuple[int, str]:
             " nothing to verify -- failing closed rather than passing vacuously",
         )
 
-    result = run_checks(project_dir, changed_files=changed_files)
+    from mcloop.acceptance import require_executed
+
+    result = require_executed(run_checks(project_dir, changed_files=changed_files))
     if result.passed:
         return EXIT_OK, f"scoped checks passed: {result.command}"
     return (

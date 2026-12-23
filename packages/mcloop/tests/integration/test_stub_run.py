@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from plan_fixtures import assert_canonical_checkbox, canonical_plan_text
 
+from mcloop.git_ops import _commit
 from mcloop.main import run_loop
 
 STUB_CLI = str(Path(__file__).resolve().parent.parent / "stubs" / "stub_cli.py")
@@ -91,9 +92,21 @@ def _active_plan(plan_md: Path) -> Path:
 @contextmanager
 def _stub_backend(build_command):
     """Force the direct backend so _build_command is the offline test seam."""
-    with patch("mcloop.code_edit._select_backend", return_value="direct"):
-        with patch("mcloop.runner._build_command", build_command):
-            yield
+
+    def commit_fixture(root, *args, **kwargs):
+        # The shared unit fixture suppresses commits. These integration
+        # scenarios need real Git only in their disposable, local repository.
+        assert (root / ".git").is_dir()
+        assert (root / "scenario.json").is_file()
+        assert not subprocess.check_output(["git", "remote"], cwd=root).strip()
+        return _commit(root, *args, **kwargs)
+
+    with (
+        patch("mcloop.code_edit._select_backend", return_value="direct"),
+        patch("mcloop.runner._build_command", build_command),
+        patch("mcloop.main._commit", side_effect=commit_fixture),
+    ):
+        yield
 
 
 # -------------------------------------------------------------------
@@ -187,7 +200,7 @@ def test_stub_check_failure_retries_with_prior_errors(tmp_path):
     """When checks fail, task is retried and the check output becomes prior_errors."""
     # Use a counter file to make checks pass on the second attempt.
     # The check script fails if counter.txt contains "0", passes otherwise.
-    counter_file = tmp_path / "counter.txt"
+    counter_file = tmp_path / "logs" / "counter.txt"
 
     check_script = tmp_path / "check.py"
     check_script.write_text(
@@ -206,7 +219,11 @@ def test_stub_check_failure_retries_with_prior_errors(tmp_path):
         "tasks": [
             {
                 "match": "Create widget",
-                "files": {"widget.py": "def widget(): pass\n"},
+                "files": {
+                    "widget.py": "def widget(): pass\n",
+                    "tests/test_widget.py": "from widget import widget\n\n"
+                    "def test_widget():\n    assert widget() is None\n",
+                },
                 "output": "Created widget.py",
                 "exit_code": 0,
             }
@@ -468,12 +485,12 @@ def test_stub_batch_failure_halts_and_marks_parent_failed(tmp_path):
 
 
 # -------------------------------------------------------------------
-# Test 8: explicit read-only task (no file changes) gets checked off
+# Test 8: a final read-only task cannot prove phase acceptance
 # -------------------------------------------------------------------
 
 
 @pytest.mark.integration
-def test_stub_no_file_changes_checks_pass_auto_checked(tmp_path):
+def test_stub_no_file_changes_readonly_requires_proof(tmp_path):
     """Stub exits 0 but creates no files for an explicit read-only task."""
     scenario = {
         "tasks": [
@@ -498,9 +515,10 @@ def test_stub_no_file_changes_checks_pass_auto_checked(tmp_path):
                 no_audit=True,
             )
 
-    assert result.ok
+    assert not result.ok
+    assert "lacks executed acceptance evidence" in result.detail
     content = _active_plan(plan_md).read_text()
-    assert_canonical_checkbox(content, "x", "Verify everything works; do not modify any files")
+    assert_canonical_checkbox(content, " ", "Verify everything works; do not modify any files")
 
 
 # -------------------------------------------------------------------
@@ -515,7 +533,11 @@ def test_stub_reviewer_spawned_after_commit(tmp_path):
         "tasks": [
             {
                 "match": "Add feature",
-                "files": {"feature.py": "def feature(): pass\n"},
+                "files": {
+                    "feature.py": "def feature(): pass\n",
+                    "tests/test_feature.py": "from feature import feature\n\n"
+                    "def test_feature():\n    assert feature() is None\n",
+                },
                 "output": "Added feature",
                 "exit_code": 0,
             }

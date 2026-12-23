@@ -1,5 +1,6 @@
 """Integration test: subtask ordering — depth-first execution and parent auto-checking."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -25,7 +26,7 @@ def _setup_repo(tmp_path: Path, plan_content: str) -> Path:
     plan_md = tmp_path / "PLAN.md"
     plan_md.write_text(canonical_plan_text(plan_content))
     (tmp_path / "mcloop.json").write_text(
-        f'{{"checks": ["{sys.executable} -c \\"print(\'ok\')\\""]}}\\n'
+        json.dumps({"checks": [f"{sys.executable} -c \"print('ok')\""]}) + "\n"
     )
 
     _git(["git", "add", "."], tmp_path)

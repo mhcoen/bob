@@ -18,12 +18,14 @@ import mcloop.app_interact  # noqa: F401
 import mcloop.process_monitor  # noqa: F401
 from mcloop import formatting, worktree
 from mcloop._planfile_compat import Task, parse
+from mcloop.acceptance import execution_failed
 from mcloop.checks import detect_app_type, detect_run
 from mcloop.git_ops import run_git_bounded
 from mcloop.investigator import gather_bug_context, generate_plan
 from mcloop.notify import notify
 
 MAX_VERIFICATION_ROUNDS = 3
+LAUNCH_SKIPPED = "Launch skipped. Verify the application manually."
 
 
 def _read_repro_steps(wt_path: Path) -> list[dict]:
@@ -59,6 +61,11 @@ def _replay_repro_steps(steps: list[dict]) -> list[str]:
         args = step["args"]
         try:
             result = _dispatch_auto_action(action, str(args))
+            if action == "window_exists":
+                expected = step.get("expect", "present")
+                actual = {"present": "True", "absent": "False"}.get(expected)
+                if not actual or result != f"window_exists({str(args).strip()}): {actual}":
+                    result = f"ERROR: expected window {expected}, observed {result}"
         except Exception as exc:
             result = f"ERROR: {action}({args}) raised {exc}"
         results.append(result)
@@ -87,6 +94,8 @@ def _verify_gui_survival(process_name: str, pm) -> str | None:
             print("\n".join(lines), file=sys.stderr)
         return f"App crashed after repro-step replay. Crash report: {crash_rpt or 'none'}"
 
+    if len(pids) != 1:
+        return "Window inspection unavailable: ambiguous application process"
     pid = pids[0]
     sample_out = pm.sample(pid)
     if pm.is_main_thread_stuck(sample_out):
@@ -98,8 +107,8 @@ def _verify_gui_survival(process_name: str, pm) -> str | None:
 
     try:
         has_window = app_interact.window_exists(process_name)
-    except Exception:
-        has_window = None
+    except RuntimeError as exc:
+        return f"Window inspection unavailable after repro-step replay: {exc}"
 
     if has_window is False:
         print(
@@ -113,10 +122,7 @@ def _verify_gui_survival(process_name: str, pm) -> str | None:
             flush=True,
         )
     else:
-        print(
-            formatting.system_msg("Post-replay: app alive and responsive"),
-            flush=True,
-        )
+        return "Window inspection unavailable after repro-step replay"
     return None
 
 
@@ -127,13 +133,13 @@ def _launch_app_verification(wt_path: Path) -> str | None:
     starts successfully, crashes, or hangs. If .mcloop/repro-steps.json
     exists, replays the reproduction steps after a successful launch.
 
-    Returns a failure description string, or None if verification passed.
+    Returns LAUNCH_SKIPPED, a failure description, or None after a successful launch.
     """
     from mcloop import process_monitor
 
     run_cmd = detect_run(wt_path)
     if not run_cmd:
-        return None
+        return LAUNCH_SKIPPED
 
     app_type = detect_app_type(wt_path)
     print(
@@ -148,12 +154,14 @@ def _launch_app_verification(wt_path: Path) -> str | None:
         process_name = parts[-1]
         if process_name.endswith(".app"):
             process_name = process_name.rsplit("/", 1)[-1][: -len(".app")]
-        result = process_monitor.run_gui(
-            run_cmd,
-            process_name,
-            timeout_seconds=15,
-            kill_on_return=False,
-        )
+        if process_monitor.pgrep(process_name):
+            return f"Verification unavailable: {process_name} is already running"
+        try:
+            result = process_monitor.run_gui(
+                run_cmd, process_name, timeout_seconds=15, kill_on_return=False, cwd=wt_path
+            )
+        except RuntimeError as exc:
+            return f"Verification unavailable: {exc}"
         failure = None
         if result.crashed:
             print(
@@ -170,6 +178,8 @@ def _launch_app_verification(wt_path: Path) -> str | None:
                 flush=True,
             )
             failure = "App hung on launch (not responding)"
+        elif not result.pid or process_monitor.pgrep(process_name) != [result.pid]:
+            failure = "Verification unavailable: launched process no longer uniquely identified"
         else:
             print(
                 formatting.system_msg(f"Verification: app running OK ({result.duration:.1f}s)"),
@@ -185,23 +195,26 @@ def _launch_app_verification(wt_path: Path) -> str | None:
                 repro_results = _replay_repro_steps(repro_steps)
                 repro_errors = []
                 for i, res in enumerate(repro_results, 1):
-                    failed = res.startswith("ERROR:")
-                    msg = f"  Step {i}: {res.splitlines()[0]}"
+                    failed = execution_failed(res)
+                    msg = f"  Step {i}: {res.splitlines()[0] if res else 'No observation'}"
                     if failed:
                         print(formatting.error_msg(msg), flush=True)
                         repro_errors.append(msg.strip())
                     else:
                         print(formatting.system_msg(msg), flush=True)
                 # Post-replay survival check.
-                survival_failure = _verify_gui_survival(process_name, process_monitor)
+                survival_failure = (
+                    _verify_gui_survival(process_name, process_monitor)
+                    if process_monitor.pgrep(process_name) == [result.pid]
+                    else "Launched process changed during replay"
+                )
                 if survival_failure:
                     failure = survival_failure
                 elif repro_errors:
                     failure = "Repro-step replay had errors: " + "; ".join(repro_errors)
-        # Clean up: kill the launched GUI app.
-        pids = process_monitor.pgrep(process_name)
-        for pid in pids:
-            process_monitor.kill(pid)
+        # Never kill a different build or a replacement process by name.
+        if result.pid and result.pid in process_monitor.pgrep(process_name):
+            process_monitor.kill(result.pid)
         return failure
     elif app_type == "cli":
         cli_result = process_monitor.run_cli(
@@ -245,8 +258,8 @@ def _launch_app_verification(wt_path: Path) -> str | None:
                 repro_results = _replay_repro_steps(repro_steps)
                 repro_errors = []
                 for i, res in enumerate(repro_results, 1):
-                    failed = res.startswith("ERROR:")
-                    msg = f"  Step {i}: {res.splitlines()[0]}"
+                    failed = execution_failed(res)
+                    msg = f"  Step {i}: {res.splitlines()[0] if res else 'No observation'}"
                     if failed:
                         print(formatting.error_msg(msg), flush=True)
                         repro_errors.append(msg.strip())
@@ -261,7 +274,7 @@ def _launch_app_verification(wt_path: Path) -> str | None:
             formatting.system_msg(f"Skipping launch for web app: {run_cmd}"),
             flush=True,
         )
-        return None
+        return LAUNCH_SKIPPED
 
 
 def _append_verification_failure(
@@ -551,19 +564,28 @@ def _dispatch_auto_action(action: str, args: str, *, project_dir: Path | None = 
             parts.append("STATUS: FAILED")
         else:
             parts.append("STATUS: OK")
-        if cli_result.exit_code != 0 and cli_result.output:
+        if cli_result.output:
             try:
                 report = _json.loads(cli_result.output)
             except ValueError:
                 report = None
-            checks = report.get("checks", []) if isinstance(report, dict) else []
+            checks = report.get("checks") if isinstance(report, dict) else None
+            if isinstance(report, dict) and "checks" in report and parts[1] == "STATUS: OK":
+                if (
+                    not isinstance(checks, list)
+                    or not checks
+                    or not all(
+                        isinstance(item, dict) and item.get("status") == "passed"
+                        for item in checks
+                    )
+                ):
+                    parts[1] = "STATUS: FAILED (incomplete or unsuccessful check report)"
             if isinstance(checks, list):
                 for check in checks:
                     if (
                         isinstance(check, dict)
-                        and check.get("status") in (
-                            "failed", "inconclusive", "missing-prerequisite", "skipped"
-                        )
+                        and check.get("status")
+                        in ("failed", "inconclusive", "missing-prerequisite", "skipped")
                         and isinstance(check.get("detail"), str)
                     ):
                         parts.append(
@@ -584,6 +606,7 @@ def _dispatch_auto_action(action: str, args: str, *, project_dir: Path | None = 
         gui_result = process_monitor.run_gui(
             command.strip(),
             process_name.strip(),
+            cwd=project_dir,
         )
         parts = []
         if gui_result.crashed:
@@ -645,14 +668,15 @@ def _dispatch_auto_action(action: str, args: str, *, project_dir: Path | None = 
             browser.close()
 
     if action == "page_text":
+        if not args.strip():
+            return "ERROR: page_text requires a URL because each action opens a fresh browser"
         from mcloop import web_interact
 
         if not web_interact.is_playwright_available():
             return "ERROR: Playwright is not installed"
         browser = web_interact.launch_browser()
         try:
-            if args.strip():
-                browser.navigate(args.strip())
+            browser.navigate(args.strip())
             return f"page text:\n{browser.text()}"
         finally:
             browser.close()
@@ -738,7 +762,7 @@ def _cmd_investigate(args, checklist_path: Path) -> None:
 
         # All tasks passed — verify the fix actually works
         failure = _launch_app_verification(wt_path)
-        if failure is None:
+        if failure is None or failure == LAUNCH_SKIPPED:
             break
 
         # Verification failed — feed failure back and retry
@@ -754,9 +778,10 @@ def _cmd_investigate(args, checklist_path: Path) -> None:
 
         _append_verification_failure(wt_path, failure, verify_round)
 
-    print(
-        formatting.system_msg("Verification passed."),
-        flush=True,
-    )
-    notify("Investigation verified: fix works. Ready to merge.")
+    if failure == LAUNCH_SKIPPED:
+        print(formatting.system_msg(failure), flush=True)
+        notify(failure)
+    else:
+        print(formatting.system_msg("Verification passed."), flush=True)
+        notify("Investigation verified: fix works. Ready to merge.")
     _investigation_passed(wt_path, branch, project_dir)

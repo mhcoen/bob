@@ -50,6 +50,8 @@ from mcloop._planfile_compat import (
 from mcloop._planfile_precondition import (
     PlanNotCanonicalError,
 )
+from mcloop.acceptance import PhaseEvidence, Verdict, evaluate_auto, require_executed
+from mcloop.acceptance import execution_failed as _auto_response_failed  # noqa: F401
 from mcloop.audit import _run_audit_fix_cycle
 from mcloop.checks import (
     CheckResult,
@@ -112,6 +114,7 @@ from mcloop.install_cmd import (
     hook_drift_warning,
 )
 from mcloop.investigate_cmd import (
+    LAUNCH_SKIPPED,
     _cmd_investigate,
     _handle_auto_task,
     _handle_user_task,
@@ -428,11 +431,7 @@ def _next_plan_phase_name(tasks: list[Task]) -> str | None:
 
 
 def _is_readonly_task(task_text: str) -> bool:
-    """Return True iff the task description signals it's a deliberate
-    no-op. Used by the no-op-with-failing-checks branch in the task
-    loop to distinguish "deliberate read-only task" (accept) from
-    "editor was supposed to make changes but didn't" (terminal
-    failure)."""
+    """Identify tasks that can finish without changes but supply no proof."""
     text = task_text.lower()
     return any(phrase in text for phrase in _READONLY_TASK_PHRASES)
 
@@ -661,33 +660,6 @@ def _notify_model_switch(
     notify(message, level="warning")
 
 
-def _has_checked_acceptance_task(tasks: list[Task]) -> bool:
-    """Return True if a checked [AUTO]/[USER] task can evidence acceptance."""
-    for task in tasks:
-        if task.checked and (is_auto_task(task) or is_user_task(task)):
-            return True
-        if _has_checked_acceptance_task(task.children):
-            return True
-    return False
-
-
-def _auto_response_failed(response: str) -> bool:
-    """Return True when an [AUTO] observation reports an execution failure."""
-    for raw_line in response.splitlines():
-        line = raw_line.strip()
-        if line.startswith("ERROR:"):
-            return True
-        if line.startswith("STATUS:"):
-            status = line.removeprefix("STATUS:").strip().upper()
-            if status.startswith(("CRASHED", "HUNG", "TIMEOUT", "FAILED")):
-                return True
-        if line.startswith("exit_code:"):
-            code = line.removeprefix("exit_code:").strip()
-            if code not in {"0"}:
-                return True
-    return False
-
-
 def main() -> None:
     from orchestra.billing import BillingError, cli_billing
 
@@ -890,6 +862,17 @@ def _main() -> None:
         sys.exit(1)
 
 
+def _editor_context(ctx: SessionContext, label: str) -> str:
+    """Consume a desktop correction only when preparing a real editing attempt."""
+    from mcloop import display
+
+    if display.operator:
+        note = display.operator.editor_note(label)
+        if note:
+            ctx.add_user_input(note)
+    return ctx.text()
+
+
 def _run_batch(
     batch_children: list[Task],
     tasks: list[Task],
@@ -1021,7 +1004,7 @@ def _run_batch(
             task_label=label_range,
             model=current_model,
             prior_errors=prior_errors,
-            session_context=ctx.text() + evidence_instruction,
+            session_context=_editor_context(ctx, label_range) + evidence_instruction,
             check_commands=project_checks,
             allowed_tools=allowed_tools,
             eliminated=eliminated,
@@ -1140,6 +1123,7 @@ def _run_batch(
                 project_dir,
                 changed_files=changed_files,
             )
+    check_result = require_executed(check_result)
     if check_result.passed:
         post = set(_worktree_status(project_dir).splitlines())
         pre = set(pre_check_status.splitlines()) if pre_check_status else set()
@@ -1395,6 +1379,9 @@ def run_loop(
 
     description = parse_description(plan_path)
     start_execution(plan_path)
+    from mcloop import display
+
+    display.enable_boundary_stop()
 
     # --retry: flip every [!] back to [ ] in the active files so
     # previously-failed tasks are eligible again this run. Runs before
@@ -1502,7 +1489,8 @@ def run_loop(
     _ensure_bugs_file(bugs_path)
 
     # Check for crash errors from previous runs
-    if not _check_errors_json(project_dir, model=primary_model):
+    diagnosed: list[bytes] = []
+    if not _check_errors_json(project_dir, model=primary_model, diagnosed=diagnosed):
         _build_and_write_summary(
             project_dir,
             run_start_iso,
@@ -1726,7 +1714,7 @@ def run_loop(
     stopped_early: str = ""  # "stage" or "one" when a stop flag caused the exit
     completed_stage: str = ""  # Set by phase transition when a phase completes
     batch_exhausted: set[str] = set()
-    acceptance_evidence_phases: set[str] = set()
+    evidence = PhaseEvidence()
     current_model = primary_model
 
     for entry in chain:
@@ -1739,7 +1727,11 @@ def run_loop(
     _early_has_bugs = has_unchecked_bugs(_early_bug_tasks)
     _early_next_phase = _next_plan_phase_name(_early_plan_tasks)
 
-    if _early_next_phase is None and not _early_has_bugs:
+    if (
+        _early_next_phase is None
+        and not _early_has_bugs
+        and not any(t.failed for t in _all_tasks(_early_bug_tasks + _early_plan_tasks))
+    ):
         # All phases already complete and no bugs to work.
         total = time.monotonic() - run_start_mono
         _build_and_write_summary(
@@ -1804,6 +1796,24 @@ def run_loop(
     )
 
     while True:
+        # A desktop stop is bound to this execution. Finish the current unit
+        # (including its normal checks) and return before selecting another.
+        if display.boundary_stop_requested():
+            detail = "Stopped at a task boundary by request from Bob."
+            print(formatting.system_msg(detail), flush=True)
+            _build_and_write_summary(
+                project_dir,
+                run_start_iso,
+                elapsed_seconds=time.monotonic() - run_start,
+                mode=_run_mode,
+                task_entries=task_entries,
+                check_entries=check_entries,
+                commit_hashes=commit_hashes,
+                terminal_status="stopped",
+                stop_reason="desktop_request",
+            )
+            return RunStatus("interrupted", detail=detail)
+
         # Check for completed reviews from background reviewer processes
         if reviewer_config:
             _collect_review_findings(project_dir, bugs_path, ctx)
@@ -1867,10 +1877,8 @@ def run_loop(
 
         # Phase boundary: the first incomplete PLAN.md phase advanced or ended.
         if task is None and not bug_only and active_phase_name is not None:
-            if (
-                active_phase_name
-                and active_phase_name not in acceptance_evidence_phases
-                and not _has_checked_acceptance_task(plan_tasks)
+            if active_phase_name and not evidence.verified(
+                active_phase_name, _all_tasks(plan_tasks)
             ):
                 terminal_failure = (
                     f"Stage completion lacks executed acceptance evidence: {active_phase_name}"
@@ -1962,8 +1970,40 @@ def run_loop(
             plan_path=str(active_file),
         )
 
-        # If this is a parent with all children done, just check it off
+        # Never check off the last outstanding item without proof. Otherwise
+        # a restart (or --stop-after-one) could bypass the boundary entirely.
+        needs_proof = (
+            active_file == plan_path
+            and bool(active_phase_name)
+            and evidence.needs_proof(task, _all_tasks(tasks))
+        )
+        missing_proof = (
+            f"Stage completion lacks executed acceptance evidence: {active_phase_name}. "
+            "Add an explicit check or a [USER] verification in this phase."
+        )
+        # Planfile derives parent completion from children. An independent
+        # assertion on a parent would silently disappear on the last child.
+        ancestor: Task | None = task
+        while ancestor is not None:
+            if ancestor.children and (
+                is_auto_task(ancestor)
+                or is_user_task(ancestor)
+                or any(key == "accept" for key, _ in ancestor.annotations)
+            ):
+                terminal_failure = (
+                    f"Move the acceptance check on {format_task_id(ancestor)}"
+                    "to its own child task before continuing."
+                )
+                print(formatting.error_msg(terminal_failure), flush=True)
+                break
+            ancestor = find_parent(tasks, ancestor)
+        if terminal_failure:
+            break
         if task.children and all(c.checked for c in task.children):
+            if needs_proof:
+                terminal_failure = missing_proof
+                print(formatting.error_msg(terminal_failure), flush=True)
+                break
             check_off(active_file, task)
             continue
 
@@ -1975,10 +2015,16 @@ def run_loop(
             ctx.update_group(label, has_subtasks)
             action, args = parse_auto_task(task)
             response = _handle_auto_task(label, action, args, project_dir=project_dir)
-            if _auto_response_failed(response):
+            auto_verdict, reason = evaluate_auto(task, action, args, response)
+            if auto_verdict is Verdict.OBSERVED and needs_proof:
+                auto_verdict, reason = Verdict.UNAVAILABLE, missing_proof
+            if auto_verdict in (Verdict.FAILED, Verdict.UNAVAILABLE):
                 failed_task = f"{label}) {format_task_id(task)}{task.text}"
-                failed_reason = response
-                terminal_failure = f"AUTO task failed: {format_task_id(task)}{task.text}"
+                failed_reason = reason
+                terminal_failure = (
+                    f"AUTO task failed: {format_task_id(task)}{task.text} "
+                    f"({auto_verdict.name.lower()})" + (f" {reason}" if reason != response else "")
+                )
                 print(
                     formatting.error_msg(terminal_failure),
                     flush=True,
@@ -1987,8 +2033,8 @@ def run_loop(
                 notify(f"[AUTO:{action}] failed: {args[:60]}", level="error")
                 break
             check_off(active_file, task)
-            if active_file == plan_path and active_phase_name:
-                acceptance_evidence_phases.add(active_phase_name)
+            if active_file == plan_path and auto_verdict is Verdict.PASSED:
+                evidence.record(task)
             completed.append(f"{label}) {format_task_id(task)}{task.text}")
             ctx.add(label, task.text, "0s", response)
             notify(f"[AUTO:{action}] {args[:60]}")
@@ -2007,7 +2053,14 @@ def run_loop(
             has_subtasks = find_parent(tasks, task) is not None
             ctx.update_group(label, has_subtasks)
             instructions = user_task_instructions(task)
-            response = _handle_user_task(label, instructions)
+            decision = None
+            if display.operator:
+                decision = display.operator.ask(
+                    "observe", f"{label} · {instructions}", ["pass", "fail", "pending"]
+                )
+                response = decision["text"] if decision["choice"] != "pending" else ""
+            else:
+                response = _handle_user_task(label, instructions)
             if not response.strip():
                 failed_task = f"{label}) {format_task_id(task)}{task.text}"
                 failed_reason = "User observation and explicit approval are still required."
@@ -2021,9 +2074,14 @@ def run_loop(
                 break
             # Ask user whether the task passed
             try:
-                verdict = (
-                    input("Did this task pass? [yes/no; Enter leaves pending] ").strip().lower()
-                )
+                if decision:
+                    verdict = "yes" if decision["choice"] == "pass" else "no"
+                else:
+                    verdict = (
+                        input("Did this task pass? [yes/no; Enter leaves pending] ")
+                        .strip()
+                        .lower()
+                    )
             except (EOFError, KeyboardInterrupt):
                 verdict = ""
             if verdict not in ("y", "yes", "n", "no"):
@@ -2042,10 +2100,13 @@ def run_loop(
             if passed:
                 check_off(active_file, task)
                 if active_file == plan_path and active_phase_name:
-                    acceptance_evidence_phases.add(active_phase_name)
+                    evidence.record(task)
                 completed.append(f"{label}) {format_task_id(task)}{task.text}")
                 ctx.add(label, task.text, "0s", response)
                 notify(f"[USER] {instructions[:80]}")
+                if stop_after_one:
+                    stopped_early = "one"
+                    break
             else:
                 # User reported failure: file a bug from the observation
                 # and leave the USER task unchecked for re-verification
@@ -2086,7 +2147,12 @@ def run_loop(
             and parent_label not in batch_exhausted
         ):
             batch_children = get_batch_children(parent)
-            if len(batch_children) > 1:
+            # A combined editor run cannot replace individual checks or
+            # skip a nested group's remaining requirements.
+            if len(batch_children) > 1 and not any(
+                child.children or any(key == "accept" for key, _ in child.annotations)
+                for child in batch_children
+            ):
                 batch_handled = "failed"
                 batch_prior_errors = ""
                 batch_model = current_model
@@ -2199,7 +2265,7 @@ def run_loop(
                         )
                     )
                     if active_file == plan_path and active_phase_name:
-                        acceptance_evidence_phases.add(active_phase_name)
+                        evidence.record(task)
                     continue
                 if batch_handled == "review_pending":
                     failed_task = f"{parent_label}) {format_task_id(parent)}{parent.text}"
@@ -2348,13 +2414,14 @@ def run_loop(
         acceptance_repair_pending = False
 
         def task_checks(root, **kwargs):
-            return review_resume.checked_stage(
+            check = review_resume.checked_stage(
                 root,
                 task_review_policy,
                 review_key,
                 "checks:" + repr((project_checks, kwargs)),
                 lambda: run_checks(root, **kwargs),
             )
+            return require_executed(check)
 
         def review_completion(checks: CheckResult | None = None) -> bool:
             nonlocal last_error, terminal_task_failure, review_blocked
@@ -2515,7 +2582,7 @@ def run_loop(
                         task_label=label,
                         model=task_model,
                         prior_errors=last_error,
-                        session_context=ctx.text() + evidence_instruction,
+                        session_context=_editor_context(ctx, label) + evidence_instruction,
                         check_commands=editor_checks,
                         allowed_tools=allowed_tools,
                         eliminated=eliminated,
@@ -2735,6 +2802,10 @@ def run_loop(
                             print(formatting.error_msg(last_error), flush=True)
                             terminal_task_failure = True
                             break
+                        if needs_proof:
+                            terminal_failure = missing_proof
+                            print(formatting.error_msg(terminal_failure), flush=True)
+                            break
                         baseline = _read_task_baseline(project_dir) or task_start_sha
                         record_waiver(
                             project_dir,
@@ -2860,8 +2931,8 @@ def run_loop(
                     check_off(active_file, task)
                     if completion is not None:
                         completion.advance("plan_updated", plan_after=active_file.read_text())
-                    if active_file == plan_path and active_phase_name:
-                        acceptance_evidence_phases.add(active_phase_name)
+                    if active_file == plan_path and declared_acceptance.kind != "waived":
+                        evidence.record(task)
                     elapsed = _format_elapsed(time.monotonic() - task_start)
                     task_entries.append(
                         TaskEntry(
@@ -2942,7 +3013,7 @@ def run_loop(
                             )
                             check_off(active_file, task)
                             if active_file == plan_path and active_phase_name:
-                                acceptance_evidence_phases.add(active_phase_name)
+                                evidence.record(task)
                             completed.append(f"{label}) {format_task_id(task)}{task.text}")
                             task_entries.append(
                                 TaskEntry(
@@ -3033,7 +3104,7 @@ def run_loop(
                             )
                             check_off(active_file, task)
                             if active_file == plan_path and active_phase_name:
-                                acceptance_evidence_phases.add(active_phase_name)
+                                evidence.record(task)
                             completed.append(f"{label}) {format_task_id(task)}{task.text}")
                             task_entries.append(
                                 TaskEntry(
@@ -3086,6 +3157,10 @@ def run_loop(
                         terminal_task_failure = True
                         break
                     if _is_readonly_task(task.text):
+                        if needs_proof:
+                            terminal_failure = missing_proof
+                            print(formatting.error_msg(terminal_failure), flush=True)
+                            break
                         if not review_completion(None):
                             if terminal_task_failure:
                                 break
@@ -3094,13 +3169,10 @@ def run_loop(
                             time.monotonic() - task_start,
                         )
                         check_off(active_file, task)
-                        if active_file == plan_path and active_phase_name:
-                            acceptance_evidence_phases.add(active_phase_name)
                         completed.append(f"{label}) {format_task_id(task)}{task.text}")
                         print(
                             formatting.system_msg(
-                                "Task is a read-only no-op by design; treating as"
-                                " executed acceptance evidence"
+                                "Read-only task complete without acceptance evidence."
                             ),
                             flush=True,
                         )
@@ -3126,7 +3198,7 @@ def run_loop(
                         )
                         check_off(active_file, task)
                         if active_file == plan_path and active_phase_name:
-                            acceptance_evidence_phases.add(active_phase_name)
+                            evidence.record(task)
                         completed.append(f"{label}) {format_task_id(task)}{task.text}")
                         task_entries.append(
                             TaskEntry(
@@ -3206,7 +3278,7 @@ def run_loop(
                             )
                             check_off(active_file, task)
                             if active_file == plan_path and active_phase_name:
-                                acceptance_evidence_phases.add(active_phase_name)
+                                evidence.record(task)
                             completed.append(f"{label}) {format_task_id(task)}{task.text}")
                             task_entries.append(
                                 TaskEntry(
@@ -3374,7 +3446,7 @@ def run_loop(
                     if completion is not None:
                         completion.advance("plan_updated", plan_after=active_file.read_text())
                     if active_file == plan_path and active_phase_name:
-                        acceptance_evidence_phases.add(active_phase_name)
+                        evidence.record(task)
                     elapsed = _format_elapsed(
                         time.monotonic() - task_start,
                     )
@@ -3553,7 +3625,10 @@ def run_loop(
     # Bug-only mode: verify the fix by launching the app, then exit.
     # Skip stage transitions, audit cycle, and build.
     if bug_only:
-        if terminal_failure is None and stopped_early == "one":
+        # Finishing the last diagnosed crash requires a launch even when
+        # the user chose one task. Otherwise the next start files it again.
+        verify_crash = bool(diagnosed) and not has_unchecked_bugs(parse(bugs_path))
+        if terminal_failure is None and stopped_early == "one" and not verify_crash:
             # --stop-after-one: exit cleanly after one bug fix
             _checkpoint(project_dir)
             total = time.monotonic() - run_start
@@ -3590,26 +3665,33 @@ def run_loop(
                 )
             else:
                 print(
-                    formatting.system_msg("Bug-only mode: all bugs fixed"),
+                    formatting.system_msg("Bug-only mode: all bug tasks completed"),
                     flush=True,
                 )
                 purge_completed_bugs(bugs_path)
                 # Verify the fix by launching the app
                 failure = _launch_app_verification(project_dir)
-                if failure:
+                errors_path = project_dir / ".mcloop" / "errors.json"
+                if failure == LAUNCH_SKIPPED:
+                    print(formatting.system_msg(failure), flush=True)
+                    if diagnosed:
+                        terminal_failure = failure
+                elif failure:
                     print(
                         formatting.error_msg(f"Bug verification failed: {failure}"),
                         flush=True,
                     )
                     terminal_failure = f"Bug verification failed: {failure}"
-                else:
-                    print(
-                        formatting.system_msg("Bug verification passed"),
-                        flush=True,
+                elif diagnosed and (
+                    not errors_path.is_file() or errors_path.read_bytes() != diagnosed[0]
+                ):
+                    terminal_failure = (
+                        "Crash reports changed during repair. Inspect them before continuing."
                     )
-                    # Clear errors.json now that all bugs are fixed and verified
-                    errors_path = project_dir / ".mcloop" / "errors.json"
-                    if errors_path.is_file():
+                    print(formatting.error_msg(terminal_failure), flush=True)
+                else:
+                    print(formatting.system_msg("Bug verification passed"), flush=True)
+                    if diagnosed:
                         errors_path.unlink()
         _checkpoint(project_dir)
         total = time.monotonic() - run_start
@@ -4353,7 +4435,9 @@ def _maybe_auto_wrap(project_dir: Path) -> None:
         cwd=project_dir,
         label="auto-wrap remote check",
     )
-    if remote_result.stdout.strip():
+    from mcloop.display import publish_enabled
+
+    if publish_enabled() and remote_result.stdout.strip():
         push_result = _git(
             ["git", "push"],
             cwd=project_dir,
@@ -4410,7 +4494,9 @@ def _reinject_wrappers(project_dir: Path) -> None:
         formatting.system_msg("Re-injecting crash handler wrappers"),
         flush=True,
     )
-    restored = inject(content, language, str(project_dir))
+    if entry.resolve() != entry.absolute():
+        raise ValueError("Cannot reinject through a symbolic link.")
+    restored = inject(content, language, depth=len(entry.relative_to(project_dir).parts) - 1)
     entry.write_text(restored)
     _stage_safe(project_dir, label="reinject")
     _git(
@@ -4423,7 +4509,9 @@ def _reinject_wrappers(project_dir: Path) -> None:
         cwd=project_dir,
         label="reinject remote check",
     )
-    if remote_result.stdout.strip():
+    from mcloop.display import publish_enabled
+
+    if publish_enabled() and remote_result.stdout.strip():
         push_result = _git(
             ["git", "push"],
             cwd=project_dir,

@@ -218,7 +218,8 @@ def test_waived_acceptance_runs_autofix() -> None:
         "## Stage 1: Test\n"
         "<!-- phase_id: phase_001 -->\n\n"
         "- [ ] T-000001: Logical proof [accept: waived: reason; covered-by=T-000010]\n"
-        "- [x] T-000010: Existing proof\n",
+        "- [x] T-000010: Existing proof\n"
+        "- [ ] T-000011: [AUTO:run_cli] true\n",
     )
 
     with (
@@ -311,7 +312,8 @@ def test_waived_acceptance_records_ledger_when_covered_by_resolves() -> None:
         "## Stage 1: Test\n"
         "<!-- phase_id: phase_001 -->\n\n"
         "- [ ] T-000001: Logical proof [accept: waived: reason; covered-by=T-000010]\n"
-        "- [x] T-000010: Existing proof\n",
+        "- [x] T-000010: Existing proof\n"
+        "- [ ] T-000011: [AUTO:run_cli] true\n",
     )
 
     with _loop_patches(root):
@@ -343,7 +345,9 @@ def test_waived_acceptance_fails_closed_when_covered_by_is_missing() -> None:
 
 def test_missing_acceptance_falls_back_to_inference_with_warning(capsys) -> None:
     root = _scratch_project("legacy-warning")
-    plan = _write_plan(root, "- [ ] Capture baseline without modifying files.\n")
+    plan = _write_plan(
+        root, "- [ ] Capture baseline without modifying files.\n- [ ] [USER] Verify\n"
+    )
 
     with _loop_patches(root):
         result = _run_one(plan)

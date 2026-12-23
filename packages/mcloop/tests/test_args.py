@@ -365,7 +365,11 @@ def test_install_exits_when_version_fails(tmp_path, capsys):
     assert "claude --version" in err
 
 
-def test_install_calls_claude_version_with_found_path(tmp_path):
+def test_install_calls_claude_version_with_found_path(tmp_path, monkeypatch):
+    from orchestra.adapters._subprocess import base_session_env
+
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
     proc = MagicMock(returncode=0, stdout="claude 1.0.0\n")
     with (
         patch("mcloop.install_cmd.shutil.which", return_value="/opt/bin/claude"),
@@ -383,6 +387,7 @@ def test_install_calls_claude_version_with_found_path(tmp_path):
         _cmd_install(tmp_path)
     mock_run.assert_called_once_with(
         ["/opt/bin/claude", "--version"],
+        env=base_session_env({}, "claude"),
         capture_output=True,
         text=True,
         timeout=10,
@@ -2261,7 +2266,7 @@ def test_run_loop_no_audit_skips_audit(tmp_path):
 
     with (
         patch("mcloop.main._checkpoint"),
-        patch("mcloop.main._handle_auto_task", return_value="STATUS: OK\n"),
+        patch("mcloop.main._handle_auto_task", return_value="exit_code: 0\nSTATUS: OK\n"),
         patch(
             "mcloop.main.run_checks",
             return_value=MagicMock(passed=True, command="", output=""),
@@ -2285,7 +2290,7 @@ def test_run_loop_audit_called_by_default(tmp_path):
 
     with (
         patch("mcloop.main._checkpoint"),
-        patch("mcloop.main._handle_auto_task", return_value="STATUS: OK\n"),
+        patch("mcloop.main._handle_auto_task", return_value="exit_code: 0\nSTATUS: OK\n"),
         patch(
             "mcloop.main.run_checks",
             return_value=MagicMock(passed=True, command="", output=""),
@@ -3404,28 +3409,28 @@ def test_investigate_verification_exhausts_rounds(tmp_path, capsys):
 
 
 def test_launch_app_verification_no_run_cmd(tmp_path, capsys):
-    """When no run command is detected, returns None."""
+    """When no run command is detected, report a skipped launch."""
     with patch("mcloop.investigate_cmd.detect_run", return_value=None):
         result = _launch_app_verification(tmp_path)
-    assert result is None
+    assert "Launch skipped" in result
     captured = capsys.readouterr()
     assert captured.out == ""
 
 
 def test_launch_app_verification_gui_ok(tmp_path, capsys):
     """GUI app that starts OK is reported, killed, and returns None."""
-    gui_result = MagicMock(crashed=False, hung=False, duration=5.0)
+    gui_result = MagicMock(crashed=False, hung=False, duration=5.0, pid=1234)
     with (
         patch("mcloop.investigate_cmd.detect_run", return_value="swift run MyApp"),
         patch("mcloop.investigate_cmd.detect_app_type", return_value="gui"),
         patch("mcloop.process_monitor") as mock_pm,
     ):
         mock_pm.run_gui.return_value = gui_result
-        mock_pm.pgrep.return_value = [1234]
+        mock_pm.pgrep.side_effect = [[], [1234], [1234], [1234], [1234]]
         result = _launch_app_verification(tmp_path)
     assert result is None
     mock_pm.run_gui.assert_called_once_with(
-        "swift run MyApp", "MyApp", timeout_seconds=15, kill_on_return=False
+        "swift run MyApp", "MyApp", timeout_seconds=15, kill_on_return=False, cwd=tmp_path
     )
     mock_pm.kill.assert_called_once_with(1234)
     captured = capsys.readouterr()
@@ -3453,14 +3458,14 @@ def test_launch_app_verification_gui_crashed(tmp_path, capsys):
 
 def test_launch_app_verification_gui_hung(tmp_path, capsys):
     """GUI app that hangs returns failure description."""
-    gui_result = MagicMock(crashed=False, hung=True, duration=15.0)
+    gui_result = MagicMock(crashed=False, hung=True, duration=15.0, pid=5678)
     with (
         patch("mcloop.investigate_cmd.detect_run", return_value="swift run MyApp"),
         patch("mcloop.investigate_cmd.detect_app_type", return_value="gui"),
         patch("mcloop.process_monitor") as mock_pm,
     ):
         mock_pm.run_gui.return_value = gui_result
-        mock_pm.pgrep.return_value = [5678]
+        mock_pm.pgrep.side_effect = [[], [5678]]
         result = _launch_app_verification(tmp_path)
     assert result is not None
     assert "hung" in result.lower()
@@ -3520,13 +3525,13 @@ def test_launch_app_verification_cli_hung(tmp_path, capsys):
 
 
 def test_launch_app_verification_web_skipped(tmp_path, capsys):
-    """Web apps are skipped and return None."""
+    """Web apps are skipped and report a skipped launch."""
     with (
         patch("mcloop.investigate_cmd.detect_run", return_value="npm start"),
         patch("mcloop.investigate_cmd.detect_app_type", return_value="web"),
     ):
         result = _launch_app_verification(tmp_path)
-    assert result is None
+    assert "Launch skipped" in result
     captured = capsys.readouterr()
     assert "Skipping launch for web app" in captured.out
 
@@ -3543,7 +3548,7 @@ def test_launch_app_verification_gui_process_name_from_app_bundle(tmp_path, caps
         mock_pm.pgrep.return_value = []
         _launch_app_verification(tmp_path)
     mock_pm.run_gui.assert_called_once_with(
-        "open MyApp.app", "MyApp", timeout_seconds=15, kill_on_return=False
+        "open MyApp.app", "MyApp", timeout_seconds=15, kill_on_return=False, cwd=tmp_path
     )
 
 
@@ -3652,7 +3657,7 @@ def test_launch_app_verification_gui_replays_repro_steps(tmp_path, capsys):
     steps = [{"action": "window_exists", "args": "MyApp"}]
     (mcloop_dir / "repro-steps.json").write_text(json.dumps(steps))
 
-    gui_result = MagicMock(crashed=False, hung=False, duration=5.0)
+    gui_result = MagicMock(crashed=False, hung=False, duration=5.0, pid=1234)
     with (
         patch("mcloop.investigate_cmd.detect_run", return_value="swift run MyApp"),
         patch("mcloop.investigate_cmd.detect_app_type", return_value="gui"),
@@ -3660,7 +3665,7 @@ def test_launch_app_verification_gui_replays_repro_steps(tmp_path, capsys):
         patch("mcloop.app_interact.window_exists", return_value=True) as mock_we,
     ):
         mock_pm.run_gui.return_value = gui_result
-        mock_pm.pgrep.return_value = [1234]
+        mock_pm.pgrep.side_effect = [[], [1234], [1234], [1234], [1234]]
         mock_pm.sample.return_value = "sample"
         mock_pm.is_main_thread_stuck.return_value = False
         result = _launch_app_verification(tmp_path)
@@ -3785,7 +3790,7 @@ def test_verify_gui_survival_no_window(capsys):
 
 
 def test_verify_gui_survival_window_check_fails(capsys):
-    """Returns None when window_exists raises (alive and responsive)."""
+    """A denied window inspection cannot verify survival."""
     mock_pm = MagicMock()
     mock_pm.pgrep.return_value = [1234]
     mock_pm.sample.return_value = "sample output"
@@ -3795,10 +3800,8 @@ def test_verify_gui_survival_window_check_fails(capsys):
         side_effect=RuntimeError("osascript failed"),
     ):
         result = _verify_gui_survival("MyApp", mock_pm)
-    assert result is None
-    captured = capsys.readouterr()
-    assert "alive and responsive" in captured.out
-    assert "window present" not in captured.out
+    assert "inspection unavailable" in result
+    assert "osascript failed" in result
 
 
 def test_launch_verification_gui_survival_check_after_replay(tmp_path, capsys):
@@ -3810,7 +3813,7 @@ def test_launch_verification_gui_survival_check_after_replay(tmp_path, capsys):
     steps = [{"action": "window_exists", "args": "MyApp"}]
     (mcloop_dir / "repro-steps.json").write_text(json.dumps(steps))
 
-    gui_result = MagicMock(crashed=False, hung=False, duration=5.0)
+    gui_result = MagicMock(crashed=False, hung=False, duration=5.0, pid=1234)
     with (
         patch("mcloop.investigate_cmd.detect_run", return_value="swift run MyApp"),
         patch("mcloop.investigate_cmd.detect_app_type", return_value="gui"),
@@ -3818,7 +3821,7 @@ def test_launch_verification_gui_survival_check_after_replay(tmp_path, capsys):
         patch("mcloop.app_interact.window_exists", return_value=True),
     ):
         mock_pm.run_gui.return_value = gui_result
-        mock_pm.pgrep.return_value = [1234]
+        mock_pm.pgrep.side_effect = [[], [1234], [1234], [1234], [1234]]
         mock_pm.sample.return_value = "sample"
         mock_pm.is_main_thread_stuck.return_value = False
         _launch_app_verification(tmp_path)
@@ -4444,8 +4447,9 @@ def test_handle_auto_task_truncates_long_result(capsys):
 # --- _dispatch_auto_action ---
 
 
-def test_dispatch_run_cli():
+def test_dispatch_run_cli(tmp_path, monkeypatch):
     """run_cli action dispatches to process_monitor.run_cli."""
+    monkeypatch.chdir(tmp_path)
     mock_result = MagicMock()
     mock_result.exit_code = 0
     mock_result.hung = False
@@ -4486,8 +4490,9 @@ def test_bashify_sh_command_already_bash_untouched():
     assert _bashify_sh_command("bash verify.sh") == "bash verify.sh"
 
 
-def test_dispatch_run_cli_sh_via_bash():
+def test_dispatch_run_cli_sh_via_bash(tmp_path, monkeypatch):
     """A run_cli .sh command reaches the shell wrapped in 'bash'."""
+    monkeypatch.chdir(tmp_path)
     mock_result = MagicMock()
     mock_result.exit_code = 0
     mock_result.hung = False
@@ -4506,8 +4511,9 @@ def test_dispatch_run_cli_sh_via_bash():
     )
 
 
-def test_dispatch_run_cli_non_sh_unchanged():
+def test_dispatch_run_cli_non_sh_unchanged(tmp_path, monkeypatch):
     """A non-.sh run_cli command is passed through unchanged."""
+    monkeypatch.chdir(tmp_path)
     mock_result = MagicMock()
     mock_result.exit_code = 0
     mock_result.hung = False
@@ -4603,7 +4609,7 @@ def test_dispatch_run_gui():
             "open .build/debug/MyApp | MyApp",
         )
 
-    mock.assert_called_once_with("open .build/debug/MyApp", "MyApp")
+    mock.assert_called_once_with("open .build/debug/MyApp", "MyApp", cwd=None)
     assert "OK" in result
 
 
@@ -4675,7 +4681,7 @@ def test_dispatch_error_action_surfaces_message():
     assert "no backtick-delimited command" in result
 
 
-def test_run_cli_run_to_confirm_form_executes_only_command(tmp_path):
+def test_run_cli_run_to_confirm_form_executes_only_command(tmp_path, monkeypatch):
     """A 'Run `<cmd>` to confirm ...' task shells out exactly <cmd>, not the prose.
 
     End-to-end across the extraction seam: PLAN.md text -> parse ->
@@ -4683,6 +4689,7 @@ def test_run_cli_run_to_confirm_form_executes_only_command(tmp_path):
     only thing handed to process_monitor.run_cli; the surrounding prose
     ('Run', 'to confirm ...') must never reach the shell.
     """
+    monkeypatch.chdir(tmp_path)
     from mcloop._planfile_compat import parse, parse_auto_task
 
     path = tmp_path / "PLAN.md"
@@ -4763,7 +4770,7 @@ def test_run_loop_auto_task_skips_claude(tmp_path):
     with (
         patch(
             "mcloop.investigate_cmd._dispatch_auto_action",
-            return_value="STATUS: OK",
+            return_value="exit_code: 0\nSTATUS: OK",
         ) as mock_dispatch,
         patch("mcloop.main.run_task") as mock_run_task,
         patch("mcloop.main.run_checks") as mock_checks,
@@ -6896,7 +6903,8 @@ def test_run_loop_bug_only_verifies_app(tmp_path, capsys):
     mock_verify.assert_called_once_with(tmp_path)
 
 
-def test_run_loop_bug_only_clears_errors_json(tmp_path):
+@pytest.mark.parametrize("case", ["verified", "new", "declined", "skipped"])
+def test_run_loop_bug_only_clears_errors_json(tmp_path, case):
     """Bug-only mode: clears errors.json after all bugs fixed and verified."""
     plan = tmp_path / "PLAN.md"
     plan.write_text(canonical_plan_text("- [ ] placeholder\n"))
@@ -6916,12 +6924,23 @@ def test_run_loop_bug_only_clears_errors_json(tmp_path):
     check_result = MagicMock()
     check_result.passed = True
 
+    def diagnose(*args, diagnosed, **kwargs):
+        if case != "declined":
+            diagnosed.append(errors_path.read_bytes())
+        return True
+
+    def verify(*args):
+        from mcloop.investigate_cmd import LAUNCH_SKIPPED
+        if case == "new":
+            errors_path.write_text('[{"exception_type":"Unexpected"}]')
+        return LAUNCH_SKIPPED if case == "skipped" else None
+
     with (
         patch("mcloop.main._checkpoint"),
         patch("mcloop.main._push_or_die"),
         patch("mcloop.main._kill_orphan_sessions"),
         patch("mcloop.main._ensure_git"),
-        patch("mcloop.main._check_errors_json"),
+        patch("mcloop.main._check_errors_json", side_effect=diagnose),
         patch("mcloop.main._has_meaningful_changes", return_value=True),
         patch("mcloop.main._changed_files", return_value=[]),
         patch("mcloop.main._has_uncommitted_changes", return_value=False),
@@ -6933,12 +6952,12 @@ def test_run_loop_bug_only_clears_errors_json(tmp_path):
         patch("mcloop.main._reinject_wrappers"),
         patch("mcloop.main._print_summary"),
         patch("mcloop.main.notify"),
-        patch("mcloop.main._launch_app_verification", return_value=None),
+        patch("mcloop.main._launch_app_verification", side_effect=verify),
     ):
         run_loop(plan)
 
     # errors.json should be deleted after successful bug-only completion
-    assert not errors_path.exists()
+    assert errors_path.exists() == (case != "verified")
 
 
 def test_run_loop_bug_only_keeps_errors_json_on_failure(tmp_path):
@@ -7073,7 +7092,7 @@ def test_run_loop_no_bugs_runs_normally(tmp_path):
         patch("mcloop.main._push_or_die"),
         patch("mcloop.main._kill_orphan_sessions"),
         patch("mcloop.main._ensure_git"),
-        patch("mcloop.main._handle_auto_task", return_value="STATUS: OK\n"),
+        patch("mcloop.main._handle_auto_task", return_value="exit_code: 0\nSTATUS: OK\n"),
         patch(
             "mcloop.main.run_checks",
             return_value=MagicMock(passed=True, command="", output=""),
@@ -8003,9 +8022,6 @@ def test_run_loop_batch_disabled_by_config(tmp_path):
     md = canonical_plan_text(md)
     plan = tmp_path / "PLAN.md"
     plan.write_text(md)
-    current = tmp_path / "PLAN.md"
-    current.write_text(md)
-
     # Set up git repo
     import subprocess
 
@@ -8032,19 +8048,9 @@ def test_run_loop_batch_disabled_by_config(tmp_path):
     def run_and_check(*a, **kw):
         nonlocal call_count
         call_count += 1
-        # Task runs target the active file (PLAN.md under split-plan)
-        content = current.read_text()
-        if call_count == 1:
-            content = content.replace("- [ ] Add feature A", "- [x] Add feature A", 1)
-        elif call_count == 2:
-            content = content.replace("- [ ] Add feature B", "- [x] Add feature B", 1)
-            # Also check off parent
-            content = content.replace(
-                "- [ ] [BATCH] Build components",
-                "- [x] [BATCH] Build components",
-            )
-        current.write_text(content)
-        return MagicMock(success=True, output="done")
+        # Simulate real edits. Only the scheduler may check off the plan.
+        (tmp_path / f"feature-{call_count}.txt").write_text("done")
+        return MagicMock(success=True, output="done", exit_code=0)
 
     with (
         patch("mcloop.main._check_errors_json", return_value=True),
@@ -8063,7 +8069,7 @@ def test_run_loop_batch_disabled_by_config(tmp_path):
         patch("mcloop.main._has_meaningful_changes", return_value=True),
         patch("mcloop.main._commit", return_value=""),
     ):
-        mock_checks.return_value = MagicMock(passed=True)
+        mock_checks.return_value = MagicMock(passed=True, command="pytest", output="")
         mock_run.side_effect = run_and_check
 
         run_loop(plan, max_retries=3)
