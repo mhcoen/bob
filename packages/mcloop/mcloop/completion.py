@@ -282,6 +282,8 @@ def start_execution(plan_path: Path, *, allow_missing_plan: bool = False) -> Non
     _validate(data)
     atomic_write_json(path, data)
     _EXECUTION.set((project_dir, path.resolve()))
+    if candidate := display.candidate():
+        candidate.execution_id = identity
     display.current.set(display.Display(path.resolve()))
 
 
@@ -366,6 +368,7 @@ class Completion:
         atomic_write_json(path, data)
         if candidate := display.candidate():
             candidate.pending = (tasks, plan_path)
+            candidate.receipt_id = identity
         return cls(project_dir, path)
 
     def record_error(self, detail: str) -> None:
@@ -380,6 +383,67 @@ class Completion:
             data["observations"].append({"stage": stage, "timestamp": _now(), **evidence})
         if stage == "settled" and (candidate := display.candidate()) and not candidate.manual:
             candidate.deliver()
+
+
+def delivery_receipts(root: Path, intent: dict) -> dict[str, tuple[Path, dict]]:
+    """Check the exact receipts bound to this delivery, including a partial retry."""
+    records = {}
+    for key, schema in (("receipt", 1), ("execution", 2)):
+        identity = intent.get(key)
+        if not identity:
+            continue
+        if len(identity) != 32 or any(c not in "0123456789abcdef" for c in identity):
+            raise RecoveryRequired("Invalid delivery receipt identity.")
+        path = _directory(root) / f"{identity}.json"
+        data = read_json_object(path)
+        if not data:
+            raise RecoveryRequired("Missing delivery receipt.")
+        _validate(data)
+        if (
+            data["id"] != identity
+            or data["schema_version"] != schema
+            or data["stage"] == "acknowledged"
+            or Path(data["plan_path"]) not in (root / "PLAN.md", root / "BUGS.md")
+            or data.get("baseline") not in (None, "", intent["base"])
+            or any(
+                event.get("commit_hash") != intent["revision"]
+                for event in data["observations"]
+                if schema == 1 and event["stage"] == "commit_returned"
+            )
+        ):
+            raise RecoveryRequired("The delivery receipt changed. Inspect recovery.")
+        records[key] = (path, data)
+    linked = {p for p, _ in records.values()}
+    if not linked or any(path not in linked for path, _ in pending_receipts(root)):
+        raise RecoveryRequired("Unrelated recovery records require inspection.")
+    return records
+
+
+def finish_receipts(root: Path, records: dict, revision: str, plan_after: str) -> None:
+    """Record only the observed Git transition. Never re-run the editor or ledger."""
+    if "receipt" in records:
+        path, data = records["receipt"]
+        receipt = Completion(root, path)
+        if data["stage"] == "verified":
+            receipt.advance("commit_returned", commit_hash=revision, recovered=True)
+        if data["stage"] in ("verified", "commit_returned"):
+            receipt.advance("plan_updated", plan_after=plan_after)
+        if data["stage"] != "settled" and not data.get("ledger_dir"):
+            receipt.advance("settled", recovered=True, ledger_enabled=False)
+    if "execution" in records:
+        path, original = records["execution"]
+        if original["stage"] == "active":
+            with edit_json_object(path, validate=_validate, expected=original) as run:
+                run["stage"] = "returned"
+                run["observations"].append(
+                    dict(
+                        stage="returned",
+                        timestamp=_now(),
+                        outcome="interrupted",
+                        recovered_commit=revision,
+                        **_snapshot(root),
+                    )
+                )
 
 
 def recovery_report(project_dir: Path) -> dict[str, Any]:

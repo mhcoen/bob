@@ -36,7 +36,7 @@ def dirty(root):
 def publish(session, root, revision):
     """Persist intent first. A retry always observes the exact remote ref first."""
     target = session.run["target"]
-    session.publish(delivery=dict(revision=revision, target=target))
+    session.publish(install=None, delivery=dict(revision=revision, target=target))
     try:
         current = destination(root)
         if (current != target and current != dict(target, tip=revision)) or (
@@ -80,6 +80,62 @@ def publish(session, root, revision):
         ) from exc
 
 
+def finish_delivery(root, folder, run):
+    """Finish a recorded local ref move under both locks. Never restore files again."""
+    from mcloop import completion
+    from mcloop.git_ops import _read_task_baseline
+
+    intent = run["install"]
+    base, branch, revision = intent["base"], intent["branch"], intent["revision"]
+    if (
+        not branch.startswith("refs/heads/")
+        or git(root, "symbolic-ref", "HEAD") != branch
+        or git(root, "rev-list", "--parents", "-1", revision) != f"{revision} {base}"
+    ):
+        raise ValueError("The branch or verified commit changed. No files were restored.")
+    records = completion.delivery_receipts(root, intent)
+    paths = command(root, "diff", "--name-only", "--no-renames", "-z", base, revision, "--")
+    names = sorted(os.fsdecode(p) for p in paths.split(b"\0") if p)
+    if names != intent["paths"] or intent["plan"] not in ("PLAN.md", "BUGS.md"):
+        raise ValueError("The recorded task paths changed.")
+    plan_after = command(root, "show", revision + ":" + intent["plan"]).decode()
+    head = git(root, "rev-parse", "HEAD")
+    if head == base:
+        # Only the staged task paths must match. A later save to the same
+        # working file, or unrelated staging, must survive recovery untouched.
+        if command(
+            root,
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            revision,
+            "--",
+            *names,
+        ):
+            raise ValueError("Staged task files differ from the verified commit. Kept all edits.")
+        command(root, "update-ref", "-m", "McLoop: recover verified task", branch, revision, base)
+    elif head != revision:
+        raise ValueError("The branch moved. Kept the verified commit and all edits.")
+    completion.finish_receipts(root, records, revision, plan_after)
+    if _read_task_baseline(root) == base:
+        (root / ".mcloop/task-baseline").unlink(missing_ok=True)
+    manual = folder / "manual-task"
+    if load(manual).get("base") == base:
+        manual.unlink(missing_ok=True)
+    run.update(
+        install=None,
+        committed=revision,
+        state="paused",
+        question=None,
+        detail=f"Recovered {revision[:12]} locally. No task was repeated.",
+        delivery=dict(revision=revision, target=run["target"]) if run["push"] else None,
+    )
+    store(folder / "state", run)
+
+
 class Candidate:
     """Run against HEAD with a private index, object store and no push remote.
 
@@ -93,6 +149,7 @@ class Candidate:
         self.manual = {}
         self.record = session.folder / "manual-task"
         self.pending = None
+        self.execution_id = self.receipt_id = None
         self.ticked = {}
         self.included = set(session.run["documents"])
         self.keep = False
@@ -390,6 +447,20 @@ class Candidate:
             raise RuntimeError("The original branch changed.")
         if self.selected_changed():
             raise RuntimeError("Selected changes moved before commit.")
+        # The commit is already in the project's object store. Persist its
+        # identity outside the checkout before the first index or file write.
+        self.session.publish(
+            install=dict(
+                base=self.base,
+                branch=self.branch,
+                revision=revision,
+                paths=sorted(names),
+                plan=plan.name,
+                receipt=self.receipt_id,
+                execution=self.execution_id,
+            )
+        )
+        self.receipt_id = None
         for name, record in self.manual.items():
             if record["kind"] == "edit":
                 command(self.root, "apply", "--cached", "-", data=record["patch"])
@@ -457,3 +528,5 @@ class Candidate:
         run = self.session.run
         if run["push"] and run.get("committed") and run.get("pushed") != run["committed"]:
             publish(self.session, self.root, run["committed"])
+        elif run.get("install"):
+            self.session.publish(install=None)

@@ -436,6 +436,8 @@ def start(
         except BlockingIOError as exc:
             raise ValueError("A worker already owns this project.") from exc
         previous = load(folder / "state")
+        if previous.get("install"):
+            raise ValueError("Finish the interrupted local commit before starting more work.")
         if packet.get("previous") != previous.get("id", ""):
             raise ValueError("This start was already superseded.")
         now = time.time()
@@ -723,11 +725,18 @@ def resolve_push(folder, root, python, packet):
         store(folder / "state", run)
 
 
-def reconcile(root, python, packet):
+def reconcile(root, python, packet, *, folder=None):
     """Run recovery with the installed engine, never with project Python."""
     try:
         proc = subprocess.run(
-            [str(python), "-IB", "-m", "mcloop.desktop", "--reconcile"],
+            [
+                str(python),
+                "-IB",
+                "-m",
+                "mcloop.desktop",
+                "--reconcile",
+                *([str(folder)] if folder is not None else []),
+            ],
             cwd=root,
             env=environment(),
             input=json.dumps(packet),
@@ -747,11 +756,29 @@ def reconcile(root, python, packet):
     return result
 
 
-def recovery_worker():
+def recovery_worker(folder=None):
     from mcloop import completion
 
     packet = json.load(sys.stdin)
     root = Path.cwd()
+    if folder is None:
+        return reconcile_records(root, packet)
+    # The controller supplies the private directory, never the request body.
+    with (folder / "lease").open("a") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("A worker still owns this delivery.") from exc
+        with completion.project_owner(root):
+            run = load(folder / "state")
+            if run.get("root") != str(root) or not run.get("install") or run["version"] != VERSION:
+                raise ValueError("Refresh the interrupted delivery before continuing.")
+            return reconcile_records(root, packet, folder, run)
+
+
+def reconcile_records(root, packet, folder=None, run=None):
+    from mcloop import completion
+
     token = fingerprint(root, "")["token"]
     pending = completion.pending_receipts(root)
     if any(
@@ -778,8 +805,19 @@ def recovery_worker():
                 steps=[str(ev.get("stage", "")) for ev in events[-8:]],
             )
         )
-    token = hashlib.sha256((token + json.dumps(records, sort_keys=True)).encode()).hexdigest()
+    intent = run["install"] if run else None
+    evidence = [records, intent, run["id"] if run else None]
+    token = hashlib.sha256((token + json.dumps(evidence, sort_keys=True)).encode()).hexdigest()
+    if packet.get("op") == "finish_delivery":
+        if not intent or packet.get("token") != token:
+            raise ValueError("Recovery information changed. Review it again.")
+        from mcloop.managed import finish_delivery
+
+        finish_delivery(root, folder, run)
+        return {"recovered": True}
     if packet.get("op") == "acknowledge":
+        if intent:
+            raise ValueError("Finish the interrupted local commit first.")
         if packet.get("token") != token:
             raise ValueError("Recovery information changed. Review it again.")
         reason = instruction(packet.get("reason", ""))
@@ -789,6 +827,7 @@ def recovery_worker():
         return {"acknowledged": True}
     return dict(
         token=token,
+        install=intent,
         records=records,
         head=report["current_git"]["head"]["stdout"].strip(),
         status=report["current_git"]["status"]["stdout"][:6000],
@@ -796,10 +835,10 @@ def recovery_worker():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--reconcile"]:
+    if sys.argv[1:2] == ["--reconcile"]:
         try:
-            print(json.dumps(recovery_worker()))
-        except ValueError as exc:
+            print(json.dumps(recovery_worker(Path(sys.argv[2]) if len(sys.argv) == 3 else None)))
+        except (ValueError, RuntimeError) as exc:
             print(json.dumps({"error": str(exc)}))
     else:
         worker()

@@ -4,8 +4,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from bob_tools.json_state import read_json_object
 from plan_fixtures import canonical_plan_text
 
+from mcloop import completion, display, managed
 from mcloop._planfile_compat import find_next, parse
 from mcloop.desktop import destination, fingerprint
 from mcloop.display import PublicationPaused
@@ -61,6 +63,52 @@ def test_delivery_releases_only_the_approved_plan(history):
                 work.guard_paths({"task"})
         assert plan.read_text().count("[x]") == 2
         assert command(root, "rev-parse", "HEAD~2").decode().strip() == revision
+
+
+def test_recovery_interrupted_after_ref_and_first_receipt_write(history, monkeypatch):
+    root, _, base, session = history
+    session.folder = root.parent
+    session.run.update(id="test", before=base, branch="main", documents=["PLAN.md"], push=False)
+    plan = root / "PLAN.md"
+    plan.write_text(canonical_plan_text("# Plan\n\n- [ ] First\n"))
+
+    def stop_before_ref(directory, *args, **kwargs):
+        if args[0] == "update-ref":
+            raise RuntimeError("interrupted")
+        return command(directory, *args, **kwargs)
+
+    with completion.project_owner(root):
+        with (
+            pytest.raises(RuntimeError, match="interrupted"),
+            Candidate(session, root) as work,
+            monkeypatch.context() as patch,
+        ):
+            session.candidate = work
+            patch.setattr(display, "operator", session)
+            patch.setattr(managed, "command", stop_before_ref)
+            checklist = work.path / "PLAN.md"
+            tasks = parse(checklist)
+            receipt = completion.Completion.begin(
+                work.path, checklist, tasks, command="test", output="ok", baseline=base
+            )
+            work.complete("First", tasks, checklist)
+        revision = session.run["install"]["revision"]
+        # Simulate losing the recovery process after the first receipt transition.
+        command(root, "update-ref", "refs/heads/main", revision, base)
+        receipt.advance("commit_returned", commit_hash=revision)
+        history_before = command(root, "reflog", "show", "main")
+        managed.finish_delivery(root, session.folder, session.run)
+        assert command(root, "reflog", "show", "main") == history_before
+        assert not session.run["install"] and not session.run["delivery"]
+        completion.require_reconciled(root)
+        events = read_json_object(receipt.path)["observations"]
+        assert [event["stage"] for event in events] == [
+            "verified",
+            "commit_returned",
+            "plan_updated",
+            "settled",
+        ]
+        assert events[2]["plan_after"] == plan.read_text()
 
 
 def test_retry_exact_local_commit(history):
