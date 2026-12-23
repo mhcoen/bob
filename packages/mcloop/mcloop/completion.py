@@ -351,6 +351,8 @@ class Completion:
         }
         _validate(data)
         atomic_write_json(path, data)
+        if candidate := display.candidate():
+            candidate.pending = (tasks, plan_path)
         return cls(project_dir, path)
 
     def record_error(self, detail: str) -> None:
@@ -363,6 +365,8 @@ class Completion:
                 raise StateError(f"Invalid completion transition: {data['stage']} -> {stage}")
             data["stage"] = stage
             data["observations"].append({"stage": stage, "timestamp": _now(), **evidence})
+        if stage == "settled" and (candidate := display.candidate()):
+            candidate.deliver()
 
 
 def recovery_report(project_dir: Path) -> dict[str, Any]:

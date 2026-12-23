@@ -16,6 +16,10 @@ from typing import Any
 operator: Any | None = None
 
 
+def candidate():
+    return getattr(operator, "candidate", None)
+
+
 def publish_enabled() -> bool:
     return operator is None or bool(operator.run["push"])
 

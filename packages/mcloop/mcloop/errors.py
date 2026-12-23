@@ -41,6 +41,12 @@ def _is_ephemeral_error_source(project_dir: Path, source_file: object) -> bool:
     if not isinstance(source_file, str) or not source_file.strip():
         return False
 
+    from mcloop.display import candidate
+
+    # A desktop editor works in a different checkout. A frame from the
+    # launched app can refer to either checkout or a dependency.
+    if candidate():
+        return False
     project_root = project_dir.resolve(strict=False)
     source_path = _resolve_error_source_path(project_root, source_file)
     if not source_path.is_relative_to(project_root):

@@ -164,6 +164,31 @@ def changes(root: Path, revision: str = "") -> str:
     return diff[:64000] + ("\n… Truncated at 64,000 characters." if len(diff) > 64000 else "")
 
 
+def destination(root: Path) -> dict:
+    """Bind approval to the actual upstream ref and the push endpoint, without storing URLs."""
+    branch = git(root, "symbolic-ref", "--quiet", "HEAD", optional=True)
+    if not branch:
+        return {}
+    fmt = "%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)"
+    fields = git(root, "for-each-ref", "--format=" + fmt, branch).split("\0")
+    if len(fields) != 3:
+        return {}
+    remote, ref, tracking = fields
+    if not remote or remote.startswith("-") or remote == "." or not ref.startswith("refs/heads/"):
+        return {}
+    urls = git(root, "remote", "get-url", "--push", "--all", remote).splitlines()
+    tip = git(root, "rev-parse", "--verify", tracking, optional=True)
+    if len(urls) != 1 or not tip:
+        return {}
+    return dict(
+        branch=branch,
+        remote=remote,
+        ref=ref,
+        tip=tip,
+        endpoint=hashlib.sha256(urls[0].encode()).hexdigest(),
+    )
+
+
 def fingerprint(root: Path, prior: str) -> dict:
     """Read run inputs only when the operator requests a launch preview."""
     create = not (root / ".git").exists()
@@ -202,7 +227,17 @@ def fingerprint(root: Path, prior: str) -> dict:
         lines = git(
             root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"
         ).split("\0")
+    target = destination(root) if head else {}
+    outgoing = []
+    if target:
+        tip = target["tip"]
+        if git(root, "merge-base", tip, head, optional=True) != tip:
+            target = {}
+        else:
+            outgoing = git(root, "log", "--format=%H %s", tip + ".." + head).splitlines()
     identity = [
+        target,
+        git(root, "ls-files", "--stage", "-z") if not create else "",
         str(root),
         info.st_dev,
         info.st_ino,
@@ -244,7 +279,15 @@ def fingerprint(root: Path, prior: str) -> dict:
         if path.exists() or path.is_symlink():
             st = path.lstat()
             checksum.update(repr((line, st.st_ino, st.st_size, st.st_mtime_ns)).encode())
+    documents = [
+        line[3:]
+        for line in lines
+        if line[3:] in ("PLAN.md", "BUGS.md", "SPEC.md", "SOFTWARE_DESIGN.md")
+    ]
     return dict(
+        documents=documents if head else [],
+        target=target,
+        outgoing=outgoing,
         branch=branch,
         create=create,
         head=head[:12],
@@ -264,6 +307,13 @@ def start(folder: Path, root: Path, python: Path, preview: dict, packet: dict) -
         raise ValueError("Review and approve the initial Git commit first.")
     if mode not in MODES or client not in CLIENTS:
         raise ValueError("Choose a run scope and subscription.")
+    push = mode != "verify" and packet.get("push") is True
+    if push and not preview["target"]:
+        raise ValueError("Set an upstream and reconcile the branch before pushing.")
+    if push and preview["outgoing"] and packet.get("includeEarlier") is not True:
+        raise ValueError("Approve the listed earlier commits or choose local commits only.")
+    if mode != "verify" and preview["documents"] and packet.get("includeDocuments") is not True:
+        raise ValueError("Review the changed project documents before including them.")
     folder.mkdir(mode=0o700, exist_ok=True)
     with (folder / "lease").open("a") as lease:
         try:
@@ -286,7 +336,10 @@ def start(folder: Path, root: Path, python: Path, preview: dict, packet: dict) -
             client=client,
             retry=packet.get("retry") is True,
             audit=packet.get("audit") is True,
-            push=bool(preview["remotes"]) and mode != "verify" and packet.get("push") is True,
+            push=push,
+            target=preview["target"] if push else {},
+            documents=preview["documents"] if mode != "verify" else [],
+            branch=preview["branch"],
             before=preview["head"],
         )
         note = instruction(packet.get("instruction", ""))
@@ -417,16 +470,20 @@ def execute(session):
             return ("verified" if code == 0 else "failed"), detail
         model = subscription_model(config, cli)
         session.publish(model=model or "Client default")
-        result = main.run_loop(
-            root / "PLAN.md",
-            chain=[main.ChainEntry(cli, model)],
-            cli=cli,
-            stop_after_one=r["mode"] == "one",
-            stop_after_stage=r["mode"] == "stage",
-            no_audit=not r["audit"],
-            retry=r["retry"],
-            no_auto_reauthor=True,
-        )
+        from mcloop.managed import Candidate
+
+        with Candidate(session, root) as candidate:
+            session.candidate = candidate
+            result = main.run_loop(
+                candidate.path / "PLAN.md",
+                chain=[main.ChainEntry(cli, model)],
+                cli=cli,
+                stop_after_one=r["mode"] == "one",
+                stop_after_stage=r["mode"] == "stage",
+                no_audit=not r["audit"],
+                retry=r["retry"],
+                no_auto_reauthor=True,
+            )
         state = {"failure": "failed", "interrupted": "paused", "success": "returned"}.get(
             result.status, "failed"
         )

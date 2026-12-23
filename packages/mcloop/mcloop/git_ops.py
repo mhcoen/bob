@@ -221,8 +221,11 @@ def _sanitize_commit_msg(text: str, max_len: int = 200) -> str:
 
 
 def _checkpoint(project_dir: Path, next_task: str = "", verbose: bool = False) -> None:
+    from mcloop import display
     from mcloop.completion import execution_operation
 
+    if display.candidate():
+        return
     with execution_operation(project_dir, "checkpoint"):
         _checkpoint_impl(project_dir, next_task=next_task, verbose=verbose)
 
@@ -410,6 +413,14 @@ def _commit(project_dir: Path, task_text: str, *, raw_message: bool = False) -> 
             flush=True,
         )
         return ""
+    from mcloop.display import candidate
+
+    if work := candidate():
+        if not work.pending:
+            raise RuntimeError("A desktop commit requires verified task evidence.")
+        tasks, plan = work.pending
+        work.pending = None
+        return work.complete(task_text if raw_message else "Complete: " + task_text, tasks, plan)
     _stage_safe(project_dir, label="commit")
     add_result = _git(
         ["git", "diff", "--cached", "--quiet"],

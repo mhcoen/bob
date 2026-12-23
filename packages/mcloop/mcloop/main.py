@@ -21,11 +21,10 @@ from bob_tools.planfile import (
 )
 
 import mcloop.lifecycle as _lifecycle
-from mcloop import formatting, review_resume, timing
+from mcloop import display, formatting, review_resume, timing
 from mcloop._planfile_compat import (
     PlanCorruptionError,
     Task,
-    check_off,
     clear_failed_markers,
     count_unchecked,
     find_next,
@@ -43,6 +42,9 @@ from mcloop._planfile_compat import (
     purge_completed_bugs,
     reset_task,
     user_task_instructions,
+)
+from mcloop._planfile_compat import (
+    check_off as _check_off,
 )
 from mcloop._planfile_compat import (
     task_label as _task_label,
@@ -414,6 +416,17 @@ def _enforce_canonical_inputs(plan_path: Path, bugs_path: Path) -> None:
         # parser-corruption handler (exit 2). Never canonical-preflight
         # the loose queue.
         parse(bugs_path)
+
+
+def check_off(path, task):
+    work = display.candidate()
+    if not work:
+        return _check_off(path, task)
+    if id(task) in work.ticked:
+        del work.ticked[id(task)]
+        return
+    work.complete(f"Confirm: {format_task_id(task)}{task.text}", [task], path)
+    work.deliver()
 
 
 def _ensure_bugs_file(bugs_path: Path) -> None:
@@ -1469,21 +1482,22 @@ def run_loop(
 
     _kill_orphan_sessions(project_dir)
     _ensure_git(project_dir)
-    _checkpoint(project_dir, verbose=True)
+    if not display.candidate():
+        _checkpoint(project_dir, verbose=True)
 
-    # Ensure the target project has a conftest.py guard that blocks
-    # real claude/codex subprocess calls during pytest. Idempotent.
-    if ensure_conftest_guard(project_dir):
-        _stage_safe(project_dir)
-        _checkpoint(project_dir)
+        # Ensure the target project has a conftest.py guard that blocks
+        # real claude/codex subprocess calls during pytest. Idempotent.
+        if ensure_conftest_guard(project_dir):
+            _stage_safe(project_dir)
+            _checkpoint(project_dir)
 
-    # Ensure pyproject.toml has pytest-xdist parallelism + a timeout so
-    # the suite runs in seconds instead of minutes. Idempotent.
-    if ensure_pytest_optimizations(project_dir):
-        _stage_safe(project_dir)
-        _checkpoint(project_dir)
+        # Ensure pyproject.toml has pytest-xdist parallelism + a timeout so
+        # the suite runs in seconds instead of minutes. Idempotent.
+        if ensure_pytest_optimizations(project_dir):
+            _stage_safe(project_dir)
+            _checkpoint(project_dir)
 
-    _push_or_die(project_dir)
+        _push_or_die(project_dir)
 
     # Ensure BUGS.md exists before anything tries to write to it.
     _ensure_bugs_file(bugs_path)
@@ -4405,6 +4419,8 @@ def _maybe_auto_wrap(project_dir: Path) -> None:
     Triggered once: when detect_run() returns a command and no canonical
     wrappers exist yet in .mcloop/wrap/.
     """
+    if display.candidate():
+        return
     from mcloop.wrap import wrap_project
 
     # Already wrapped — canonical wrappers exist
@@ -4459,6 +4475,8 @@ def _reinject_wrappers(project_dir: Path) -> None:
     markers. If markers are missing or damaged, re-injects from
     the canonical source and commits the fix.
     """
+    if display.candidate():
+        return
     from mcloop.wrap import (
         find_entry_point,
         has_markers,
