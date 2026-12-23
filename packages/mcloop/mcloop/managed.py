@@ -418,6 +418,10 @@ class Candidate:
         self.record.unlink(missing_ok=True)
         (self.root / ".mcloop/task-baseline").unlink(missing_ok=True)
         self.base = revision
+        # Delivered inputs are now part of the base. Keep unrelated launch
+        # edits protected, and let guard_paths detect new edits to these files.
+        for name in self.included & names:
+            self.original.pop(name, None)
         self.included.difference_update(names)
         self.session.publish(committed=revision)
         display.report("local_commit", revision=revision[:12])

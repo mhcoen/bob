@@ -4,10 +4,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from plan_fixtures import canonical_plan_text
 
+from mcloop._planfile_compat import find_next, parse
 from mcloop.desktop import destination, fingerprint
 from mcloop.display import PublicationPaused
-from mcloop.managed import command, publish
+from mcloop.managed import Candidate, command, publish
 
 
 @pytest.fixture
@@ -37,6 +39,28 @@ def reject(remote: Path):
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o700)
     return hook
+
+
+def test_delivery_releases_only_the_approved_plan(history):
+    root, _, revision, session = history
+    session.folder = root.parent
+    session.run.update(id="test", before=revision, branch="main", documents=["PLAN.md"])
+    plan = root / "PLAN.md"
+    plan.write_text(canonical_plan_text("# Plan\n\n- [ ] First\n- [ ] Second\n"))
+    (root / "task").write_text("personal edit")
+    with Candidate(session, root) as work:
+        # Even if the user cleans up an unrelated edit, the original exclusion
+        # must survive the first delivery. A full refresh would forget it.
+        command(root, "restore", "--", "task")
+        checklist = work.path / "PLAN.md"
+        for label in ("First", "Second"):
+            task = find_next(parse(checklist))
+            assert task and task.text == label
+            work.complete(label, [task], checklist)
+            with pytest.raises(RuntimeError, match="Preserved task"):
+                work.guard_paths({"task"})
+        assert plan.read_text().count("[x]") == 2
+        assert command(root, "rev-parse", "HEAD~2").decode().strip() == revision
 
 
 def test_retry_exact_local_commit(history):
