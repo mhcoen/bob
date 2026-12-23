@@ -151,6 +151,25 @@ def _config_digest(path: Path) -> str:
 
 
 def _safe_path(root: Path, name: str) -> Path:
+    from mcloop.display import candidate
+
+    work = candidate()
+    if (
+        work
+        and root == work.path
+        and (
+            name == EVIDENCE_PATH
+            or name.startswith(
+                (
+                    ".mcloop/review-cache/",
+                    ".mcloop/task-reviews/",
+                    ".mcloop/review-resume/",
+                    ".mcloop/checkpoints/checks/",
+                )
+            )
+        )
+    ):
+        root = work.root
     path = root / name
     if any(
         part in {".git", ".env", "credentials.json", "secrets"}

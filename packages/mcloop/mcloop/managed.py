@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
+from uuid import uuid4
 
 from mcloop import display
-from mcloop.desktop import destination, environment, git
+from mcloop.desktop import destination, environment, fingerprint, fix_options, git, load, store
 
 
 def command(root, *args, data=None):
@@ -62,6 +65,8 @@ class Candidate:
     def __init__(self, session, root):
         self.session, self.root = session, root
         self.path = session.folder / ("candidate-" + session.run["id"])
+        self.manual = {}
+        self.record = session.folder / "manual-task"
         self.pending = None
         self.ticked = {}
         self.included = set(session.run["documents"])
@@ -128,6 +133,173 @@ class Candidate:
         else:
             self.session.publish(candidate=str(self.path))
 
+    def remember_task(self, plan, task, baseline):
+        # Kept outside the checkout. Never infer a task from an old baseline
+        # file alone or accept a different task after a plan edit.
+        store(
+            self.record,
+            dict(
+                id=uuid4().hex,
+                root=str(self.root),
+                base=baseline,
+                branch=self.branch,
+                file=plan.name,
+                line=task.line_number,
+                label=task.text,
+                taskID=task.task_id,
+                client=self.session.run["client"],
+                digest=hashlib.sha256(plan.read_bytes()).hexdigest(),
+            ),
+        )
+
+    def preserve(self):
+        """Expose failed work to Code only where it cannot replace an existing edit."""
+        if not self.record.exists():
+            return
+        self.keep = True
+        try:
+            self.check_base()
+            from mcloop.git_ops import _stage_safe
+
+            command(self.path, "read-tree", "HEAD")
+            _stage_safe(self.path, label="stopped work")
+            names = set(
+                git(self.path, "diff", "--cached", "--no-renames", "--name-only", "-z").split("\0")
+            )
+            names -= {"", "PLAN.md", "BUGS.md", *self.included}
+            if names:
+                self.guard_paths(names)
+                patch = command(
+                    self.path,
+                    "diff",
+                    "--cached",
+                    "--binary",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--",
+                    *sorted(names),
+                )
+                command(self.root, "apply", "--check", "-", data=patch)
+                command(self.root, "apply", "-", data=patch)
+                self.session.publish(availableInCode=True)
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
+            self.session.publish(availableInCode=False)
+
+    def prepare_manual(self):
+        chosen = set(self.session.run["selected"])
+        matches = [opt for opt in fix_options(self.root) if opt["id"] in chosen]
+        if not chosen or len(chosen) != len(matches):
+            raise ValueError("Selected edits changed. Review them again.")
+        for option in matches:
+            name, kind, data = option["path"], option["kind"], option["data"]
+            if name not in self.manual:
+                self.manual[name] = dict(kind=kind, patch=data)
+            else:
+                self.manual[name]["patch"] += data[re.search(rb"(?m)^@@ ", data).start() :]
+        for name, record in self.manual.items():
+            if record["kind"] == "new":
+                (self.path / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(self.root / name, self.path / name)
+            else:
+                command(self.path, "apply", "--check", "-", data=record["patch"])
+                command(self.path, "apply", "-", data=record["patch"])
+                if record["kind"] == "edit":
+                    command(self.root, "apply", "--cached", "--check", "-", data=record["patch"])
+        self.included.update(self.manual)
+        self.inputs.update({n: (self.root / n).read_bytes() for n in self.manual})
+
+    def candidate_tree(self):
+        from mcloop.git_ops import _stage_safe
+
+        self.check_base()
+        command(self.path, "read-tree", "HEAD")
+        _stage_safe(self.path, label="manual fix")
+        return git(self.path, "write-tree")
+
+    def adopt(self):
+        from mcloop import checks, completion, task_review
+        from mcloop._planfile_compat import find_next, is_auto_task, is_user_task, parse
+        from mcloop.acceptance import require_executed
+        from mcloop.git_ops import _read_task_baseline
+
+        record = load(self.record)
+        run = self.session.run
+        if (
+            record.get("id") != run["task"]
+            or record["branch"] != self.branch
+            or record["base"] != self.base
+            or _read_task_baseline(self.root) != self.base
+        ):
+            raise ValueError("The stopped task baseline changed. Review before continuing.")
+        from mcloop.main import _enforce_canonical_inputs
+
+        _enforce_canonical_inputs(self.path / "PLAN.md", self.path / "BUGS.md")
+        plan = self.path / record["file"]
+        task = find_next(parse(plan))
+        if (
+            not task
+            or task.line_number != record["line"]
+            or task.text != record["label"]
+            or task.task_id != record["taskID"]
+            or is_auto_task(task)
+            or is_user_task(task)
+            or hashlib.sha256(plan.read_bytes()).hexdigest() != record["digest"]
+        ):
+            raise ValueError("The checklist changed since this task stopped.")
+        self.prepare_manual()
+        policy = task_review.load_policy(self.path)
+        tree = self.candidate_tree()
+        acceptance = checks.acceptance_kind(task)
+        if acceptance and acceptance.kind == "command-exit":
+            result = checks.run_command_acceptance(self.path, acceptance.command)
+        else:
+            result = checks.run_checks(self.path, changed_files=sorted(self.manual))
+        result = require_executed(result)
+        if not result.passed:
+            return "failed", f"Checks failed: {result.command}\n{result.output[-900:]}"
+        if tree != self.candidate_tree():
+            raise ValueError("Checks modified the selected candidate. Review it again.")
+        review = task_review.review_task(
+            self.path, policy, task.text, self.base, "manual", checks=result
+        )
+        if not review.passed:
+            return "failed", review.output + " " + review.receipt
+        if tree != self.candidate_tree() or self.selected_changed():
+            raise ValueError("Changes during review invalidated verification.")
+        self.guard_paths(self.included)
+        receipt = completion.Completion.begin(
+            self.path,
+            plan,
+            [task],
+            command=result.command,
+            output=result.output,
+            baseline=self.base,
+        )
+        revision = self.complete(
+            "Manual fix: " + ((task.task_id + " ") if task.task_id else "") + task.text,
+            [task],
+            plan,
+        )
+        receipt.advance(
+            "commit_returned",
+            commit_hash=revision,
+            verified_tree=tree,
+            review=review.receipt,
+            origin="manual",
+            paths=sorted(self.manual),
+        )
+        receipt.advance("plan_updated", plan_after=plan.read_text())
+        receipt.advance("settled", ledger="manual adoption")
+        self.session.publish(receipt=receipt.path.stem)
+        self.deliver()
+        self.session.publish(snapshot=fingerprint(self.root, "")["token"])
+        return "adopted", f"Manual fix verified and committed as {revision[:12]}. Task complete."
+
+    def selected_changed(self):
+        return bool(self.manual) and not set(self.session.run["selected"]) <= {
+            opt["id"] for opt in fix_options(self.root)
+        }
+
     def check_base(self):
         if (
             git(self.path, "rev-parse", "HEAD") != self.base
@@ -159,6 +331,8 @@ class Candidate:
         if not names:
             raise RuntimeError("No verified changes to commit.")
         self.guard_paths(names)
+        if self.manual and names != self.included | {plan.name}:
+            raise ValueError("Verification changed files outside the selected fix.")
         command(self.path, "commit", "-q", "-m", _sanitize_commit_msg(message))
         revision = git(self.path, "rev-parse", "HEAD")
         if git(self.path, "rev-parse", "HEAD^") != self.base:
@@ -178,6 +352,13 @@ class Candidate:
             or git(self.root, "symbolic-ref", "HEAD") != self.branch
         ):
             raise RuntimeError("The original branch changed.")
+        if self.selected_changed():
+            raise RuntimeError("Selected changes moved before commit.")
+        for name, record in self.manual.items():
+            if record["kind"] == "edit":
+                command(self.root, "apply", "--cached", "-", data=record["patch"])
+            elif record["kind"] == "new":
+                command(self.root, "restore", "--source=" + revision, "--staged", "--", name)
         # Restore only the selected paths. Other staged entries and unstaged
         # hunks are never part of the commit or the checkout operation.
         command(
@@ -187,7 +368,7 @@ class Candidate:
             "--staged",
             "--worktree",
             "--",
-            *sorted(names),
+            *sorted(names - self.manual.keys()),
         )
         command(
             self.root,
@@ -198,6 +379,8 @@ class Candidate:
             revision,
             self.base,
         )
+        self.record.unlink(missing_ok=True)
+        (self.root / ".mcloop/task-baseline").unlink(missing_ok=True)
         self.base = revision
         self.included.difference_update(names)
         self.session.publish(committed=revision)

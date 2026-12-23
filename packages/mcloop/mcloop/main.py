@@ -2410,6 +2410,8 @@ def run_loop(
         # tree the loop scopes against, producing an identical scoped
         # verdict. Best-effort; the adapter fails closed if it's missing.
         _write_task_baseline(project_dir, task_start_sha)
+        if work := display.candidate():
+            work.remember_task(active_file, task, task_start_sha)
         success = False
         # Reset per-task parity-field locals so the no-success summary
         # entry does not leak the previous task's result or

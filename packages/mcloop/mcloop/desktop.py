@@ -23,7 +23,7 @@ from uuid import uuid4
 
 VERSION = 1
 ACTIVE = ("starting", "running", "waiting")
-MODES = ("one", "stage", "all", "verify")
+MODES = ("one", "stage", "all", "verify", "adopt")
 CLIENTS = ("claude", "codex")
 
 
@@ -75,6 +75,17 @@ def status(folder: Path) -> dict:
                     detail="Worker exited unexpectedly. Inspect recovery before restarting.",
                 )
         data["interrupting"] = (folder / ("interrupt-" + data["id"])).is_file()
+    if data["state"] in ("adopted", "verified") and data.get("snapshot"):
+        try:
+            unchanged = fingerprint(Path(data["root"]), "")["token"] == data["snapshot"]
+        except (OSError, ValueError):
+            unchanged = False
+        if not unchanged:
+            data = dict(
+                data,
+                state="changed",
+                detail="Changed since verification. Check this revision again.",
+            )
     data["notePending"] = note_path(folder, data).is_file()
     return data
 
@@ -121,7 +132,7 @@ def environment() -> dict:
     return env
 
 
-def git(root: Path, *args: str, optional=False) -> str:
+def git(root: Path, *args: str, optional=False, raw=False):
     try:
         proc = subprocess.run(
             [
@@ -146,7 +157,7 @@ def git(root: Path, *args: str, optional=False) -> str:
         if optional:
             return ""
         raise ValueError("Cannot inspect Git. Check this project in Terminal.")
-    return proc.stdout.decode(errors="replace").rstrip()
+    return proc.stdout if raw else proc.stdout.decode(errors="replace").rstrip()
 
 
 def changes(root: Path, revision: str = "") -> str:
@@ -178,7 +189,7 @@ def destination(root: Path) -> dict:
         return {}
     urls = git(root, "remote", "get-url", "--push", "--all", remote).splitlines()
     tip = git(root, "rev-parse", "--verify", tracking, optional=True)
-    if len(urls) != 1 or not tip:
+    if len(urls) != 1 or not tip or urls[0] != git(root, "remote", "get-url", remote):
         return {}
     return dict(
         branch=branch,
@@ -299,6 +310,83 @@ def fingerprint(root: Path, prior: str) -> dict:
     )
 
 
+def fix_options(root: Path):
+    """Recreate selectable patches locally. The UI sends only their digests back."""
+    entries = git(root, "status", "-zuall", "--no-renames", raw=True).split(b"\0")
+    choices = []
+    for entry in entries:
+        if not entry:
+            continue
+        name = entry[3:].decode("utf8", errors="replace")
+        path = root / name
+        if (
+            name.startswith((".mcloop/", ".duplo/", "logs/"))
+            or name
+            in (
+                "PLAN.md",
+                "BUGS.md",
+                "SPEC.md",
+                "SOFTWARE_DESIGN.md",
+                "mcloop.json",
+                ".orchestra/config.json",
+            )
+            or any(x in name for x in (".env", ".pem", ".key", "credentials.json", "secrets"))
+            or path.is_symlink()
+            or not path.is_file()
+            or path.stat().st_size > 1 << 20
+        ):
+            continue
+        kind = {b"??": "new", b" M": "edit", b"MM": "edit", b"M ": "staged", b"A ": "staged"}.get(
+            entry[:2]
+        )
+        if not kind:
+            continue
+        if kind == "new":
+            parts = [path.read_bytes()]
+            header = b""
+        else:
+            flags = ["--cached"] if kind == "staged" else []
+            diff = git(
+                root,
+                "--literal-pathspecs",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-renames",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                *flags,
+                "--",
+                name,
+                raw=True,
+            )
+            header, *parts = re.split(rb"(?m)(?=^@@ )", diff)
+        for part in parts:
+            data = header + part
+            if b"\0" in data:
+                continue
+            key = hashlib.sha256(entry + b"\0" + data).hexdigest()
+            choices.append(dict(id=key, path=name, kind=kind, data=data))
+    return choices
+
+
+def fix_preview(folder, root):
+    task = load(folder / "manual-task")
+    if not task or task["root"] != str(root) or task["base"] != git(root, "rev-parse", "HEAD"):
+        return {}
+    options = [
+        dict(
+            id=o["id"],
+            path=o["path"],
+            kind=o["kind"],
+            diff=o["data"].decode(errors="replace")[:8000],
+        )
+        for o in fix_options(root)
+    ]
+    return dict(task=task, options=options)
+
+
 def start(folder: Path, root: Path, python: Path, preview: dict, packet: dict) -> dict:
     if packet.get("token") != preview["token"] or packet.get("confirm") is not True:
         raise ValueError("The checkout or run changed. Review the launch again.")
@@ -314,6 +402,20 @@ def start(folder: Path, root: Path, python: Path, preview: dict, packet: dict) -
         raise ValueError("Approve the listed earlier commits or choose local commits only.")
     if mode != "verify" and preview["documents"] and packet.get("includeDocuments") is not True:
         raise ValueError("Review the changed project documents before including them.")
+    selected = []
+    if mode == "adopt":
+        task = load(folder / "manual-task")
+        if not task or task["id"] != packet.get("task") or task["root"] != str(root):
+            raise ValueError("Refresh the stopped task before verifying a fix.")
+        client = task["client"]
+        selected = packet.get("selected")
+        if (
+            not isinstance(selected, list)
+            or not selected
+            or not all(isinstance(k, str) for k in selected)
+            or not set(selected) <= {x["id"] for x in fix_options(root)}
+        ):
+            raise ValueError("Select the changes to verify again.")
     folder.mkdir(mode=0o700, exist_ok=True)
     with (folder / "lease").open("a") as lease:
         try:
@@ -334,6 +436,8 @@ def start(folder: Path, root: Path, python: Path, preview: dict, packet: dict) -
             started=now,
             mode=mode,
             client=client,
+            selected=selected,
+            task=task["id"] if mode == "adopt" else "",
             retry=packet.get("retry") is True,
             audit=packet.get("audit") is True,
             push=push,
@@ -467,6 +571,8 @@ def execute(session):
             with completion.project_owner(root):
                 completion.require_reconciled(root)
                 code, detail = verify_cmd.run_verify(root)
+            if not code:
+                session.publish(snapshot=fingerprint(root, "")["token"])
             return ("verified" if code == 0 else "failed"), detail
         model = subscription_model(config, cli)
         session.publish(model=model or "Client default")
@@ -474,6 +580,10 @@ def execute(session):
 
         with Candidate(session, root) as candidate:
             session.candidate = candidate
+            if r["mode"] == "adopt":
+                with completion.project_owner(root):
+                    completion.require_reconciled(root)
+                    return candidate.adopt()
             result = main.run_loop(
                 candidate.path / "PLAN.md",
                 chain=[main.ChainEntry(cli, model)],
@@ -484,6 +594,8 @@ def execute(session):
                 retry=r["retry"],
                 no_auto_reauthor=True,
             )
+            if result.status == "failure":
+                candidate.preserve()
         state = {"failure": "failed", "interrupted": "paused", "success": "returned"}.get(
             result.status, "failed"
         )

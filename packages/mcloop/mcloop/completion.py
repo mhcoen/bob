@@ -266,7 +266,11 @@ def start_execution(plan_path: Path, *, allow_missing_plan: bool = False) -> Non
         "id": identity,
         "stage": "active",
         "created_at": _now(),
-        "plan_path": str(plan_path.resolve()),
+        "plan_path": str(
+            (display.candidate().root / plan_path.name)
+            if display.candidate()
+            else plan_path.resolve()
+        ),
         "plan_before": plan_before,
         "observations": [{"stage": "started", "timestamp": _now(), **_snapshot(project_dir)}],
     }
@@ -340,7 +344,11 @@ class Completion:
             "id": identity,
             "stage": "verified",
             "created_at": _now(),
-            "plan_path": str(plan_path.resolve()),
+            "plan_path": str(
+                (display.candidate().root / plan_path.name)
+                if display.candidate()
+                else plan_path.resolve()
+            ),
             "plan_before": plan_path.read_text(),
             "tasks": [{"id": task.task_id or "", "text": task.text} for task in tasks],
             "check_command": command,
