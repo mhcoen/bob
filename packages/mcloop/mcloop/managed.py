@@ -315,6 +315,17 @@ class Candidate:
         )
         receipt.advance("plan_updated", plan_after=plan.read_text())
         receipt.advance("settled", ledger="manual adoption")
+        # Keep the original interruption as evidence, but a completed task
+        # must never prompt for a retry at the next launch.
+        marker = self.root / ".mcloop/interrupted.json"
+        if marker.is_file() and not marker.is_symlink():
+            interrupted = load(marker)
+            if interrupted.get("task_text") == task.text and interrupted.get("task_id", "") == (
+                task.task_id or ""
+            ):
+                store(self.session.folder / ("interrupted-" + receipt.path.stem), interrupted)
+                if load(marker) == interrupted:
+                    marker.unlink()
         self.session.publish(receipt=receipt.path.stem)
         self.deliver()
         self.session.publish(snapshot=fingerprint(self.root, "")["token"])

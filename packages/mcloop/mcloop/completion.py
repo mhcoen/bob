@@ -378,7 +378,7 @@ class Completion:
                 raise StateError(f"Invalid completion transition: {data['stage']} -> {stage}")
             data["stage"] = stage
             data["observations"].append({"stage": stage, "timestamp": _now(), **evidence})
-        if stage == "settled" and (candidate := display.candidate()):
+        if stage == "settled" and (candidate := display.candidate()) and not candidate.manual:
             candidate.deliver()
 
 
