@@ -418,14 +418,14 @@ def _enforce_canonical_inputs(plan_path: Path, bugs_path: Path) -> None:
         parse(bugs_path)
 
 
-def check_off(path, task):
+def check_off(path, task, *, reason="derived parent or verified check"):
     work = display.candidate()
     if not work:
         return _check_off(path, task)
     if id(task) in work.ticked:
         del work.ticked[id(task)]
         return
-    work.complete(f"Confirm: {format_task_id(task)}{task.text}", [task], path)
+    work.complete(f"Confirm: {format_task_id(task)}{task.text}", [task], path, reason=reason)
     work.deliver()
 
 
@@ -1810,6 +1810,8 @@ def run_loop(
     )
 
     while True:
+        if candidate := display.candidate():
+            candidate.check_review(settled=True)
         # A desktop stop is bound to this execution. Finish the current unit
         # (including its normal checks) and return before selecting another.
         if display.boundary_stop_requested():
@@ -2046,7 +2048,7 @@ def run_loop(
                 ctx.add(label, task.text, "0s", response)
                 notify(f"[AUTO:{action}] failed: {args[:60]}", level="error")
                 break
-            check_off(active_file, task)
+            check_off(active_file, task, reason=f"AUTO {action}: {auto_verdict.name} {reason}")
             if active_file == plan_path and auto_verdict is Verdict.PASSED:
                 evidence.record(task)
             completed.append(f"{label}) {format_task_id(task)}{task.text}")
@@ -2112,7 +2114,7 @@ def run_loop(
                 break
             passed = verdict in ("y", "yes")
             if passed:
-                check_off(active_file, task)
+                check_off(active_file, task, reason="USER confirmed: yes")
                 if active_file == plan_path and active_phase_name:
                     evidence.record(task)
                 completed.append(f"{label}) {format_task_id(task)}{task.text}")
@@ -2351,6 +2353,8 @@ def run_loop(
         ):
             released_cli = wait_for_reset(rate_state, notify, enabled_clis=enabled_clis)
             rate_state.limited.pop(released_cli, None)
+            if candidate := display.candidate():
+                candidate.check_review()
             active_selection = _select_chain_entry(
                 chain,
                 rate_state,
@@ -2503,6 +2507,8 @@ def run_loop(
         # is 4+ hours of waiting on one task -- past any real reset.
         task_limit_hits = 0
         while True:
+            if candidate := display.candidate():
+                candidate.check_review()
             active_selection = _select_chain_entry(
                 chain,
                 rate_state,

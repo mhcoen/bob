@@ -76,9 +76,13 @@ def load_policy(project_dir: Path) -> ReviewPolicy:
     enabled = settings.get("enabled", (project_dir / "SOFTWARE_DESIGN.md").exists())
     if not isinstance(enabled, bool):
         raise ValueError("task_review.enabled must be boolean")
-    if not enabled:
-        return ReviewPolicy()
     from mcloop import display
+
+    managed = display.operator and display.operator.run.get("review")
+    if not enabled:
+        if managed:
+            raise ValueError("Reviewed plans require independent task review.")
+        return ReviewPolicy()
 
     # The app cannot silently replace an explicitly configured reviewer.
     native = None
@@ -92,6 +96,8 @@ def load_policy(project_dir: Path) -> ReviewPolicy:
     names = settings.get("documents", ["SPEC.md", "SOFTWARE_DESIGN.md"])
     if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
         raise ValueError("task_review.documents must be a nonempty list of relative file paths")
+    if managed and not {"SPEC.md", "SOFTWARE_DESIGN.md"}.issubset(names):
+        raise ValueError("Review the task against the specification and design.")
     documents = tuple((name, _read_file(project_dir, name)) for name in names)
     if native:
         return ReviewPolicy(

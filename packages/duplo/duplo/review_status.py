@@ -9,6 +9,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from bob_tools.planfile import complete_task, fail_task, parse_plan, render_plan, reset_task
+from bob_tools.planfile.model import PlanSyntaxError, PlanValidationError, PlanInconsistencyError
 from .plan_author_role import PLAN_AUTHOR_CRITERIA
 from .review_policy import DESIGN_V1, compatible, digest, legacy_plan_digest, render_design
 
@@ -91,7 +92,7 @@ def advance(before, tasks, action="complete"):
         if action == "complete":
             plan = complete_task(plan, key)[0]
         elif action == "fail":
-            plan = fail_task(plan, key, "")[0]
+            plan = fail_task(plan, key, "failed")[0]
         elif action == "retry":
             plan = reset_task(plan, key)[0]
         else:
@@ -119,7 +120,7 @@ def same_transition(before, expected, actual):
     )
 
 
-def progress(fd, root, start, current):
+def progress(fd, root, start, current, *, verified=None):
     edges = {}
     remaining = 64 << 20
     for path in (".mcloop/completions", ".mcloop/plan-progress"):
@@ -164,17 +165,30 @@ def progress(fd, root, start, current):
         except FileNotFoundError:
             continue
     last = ""
-    while start != current:
+    for records in edges.values():
+        records.sort(key=lambda row: row[0].get("created_at", ""))
+    while edges.get(start):
         candidates = edges.get(start, [])
-        if not candidates:
-            return False, last
         record, after, action = candidates.pop(0)
-        if candidates and not all(x[2] == "fail" for x in candidates):
-            return False, last
+        if candidates and action != "fail":
+            return False, "Conflicting records after " + (last or "review")
         if not same_transition(start, advance(start, record["tasks"], action), after):
             return False, last
         start = after
         last = record["tasks"][-1]["id"]
+    if verified is not None:
+        verified.append(start)
+    if start != current:
+        import itertools
+
+        for line, (expected, actual) in enumerate(
+            itertools.zip_longest(start.splitlines(), current.splitlines(), fillvalue=""), 1
+        ):
+            if expected != actual:
+                return False, (
+                    ("Last verified " + last + ". ") if last else ""
+                ) + f"PLAN.md line {line}: expected {expected[:130]!r}, found {actual[:130]!r}"
+        return False, "PLAN.md line endings changed."
     return True, last
 
 
@@ -190,6 +204,10 @@ def inspect(fd, root):
     try:
         raw = read(fd, ".duplo/software-design.json")
         receipt = read(fd, ".duplo/design-plan.json")
+        if receipt is None and read(fd, ".duplo/reviewed-plan") is not None:
+            return show(
+                "unknown", "Review status unavailable", "Restore the missing plan receipt."
+            )
         if raw is None and receipt is None:
             return result
         state = json.loads(raw)
@@ -239,8 +257,14 @@ def inspect(fd, root):
                 return stale("Requirements")
         if read(fd, "SOFTWARE_DESIGN.md") != render_design(record).encode():
             return stale("SOFTWARE_DESIGN.md")
-        result.update(design=record["design_digest"], inputs=record["input_digest"])
-        if not receipt:
+        result.update(
+            design=record["design_digest"],
+            inputs=record["input_digest"],
+            designPolicy=1,
+            verdict=record["verdict"]["decision"],
+            findings=record["review"][:4000],
+        )
+        if receipt is None:
             return show(
                 "design",
                 "Design reviewed · Plan unreviewed",
@@ -273,23 +297,29 @@ def inspect(fd, root):
         current = read(fd, "PLAN.md")
         if current is None:
             return stale("PLAN.md")
-        result.update(baseline=plan["candidate_digest"], plan=sha(current))
+        result.update(baseline=plan["candidate_digest"], plan=sha(current), planPolicy=1)
         ok, last = progress(fd, root, plan["candidate"], current.decode())
         if not ok:
             return show(
                 "gap",
                 "Progress needs reconciliation",
-                (
-                    "Last verified: " + last
-                    if last
-                    else "Check PLAN.md against the reviewed version"
-                ),
+                last or "Check PLAN.md against the reviewed version",
                 ["reconcile"],
             )
         return show(
             "current", "Reviewed · Current", plan["review"]["feedback"], ["preview", "revise"]
         )
-    except (OSError, KeyError, ValueError, TypeError, IndexError, AttributeError, RecursionError):
+    except (
+        OSError,
+        LookupError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+        PlanSyntaxError,
+        PlanValidationError,
+        PlanInconsistencyError,
+    ):
         return show(
             "unknown",
             "Review status unavailable",

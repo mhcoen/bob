@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from . import worker_identity
+from . import review_guard, worker_identity
 
 VERSION = 2
 ACTIVE = ("starting", "running", "waiting")
@@ -263,7 +263,9 @@ def fingerprint(root: Path, prior: str) -> dict:
         else:
             outgoing = git(root, "log", "--format=%H %s", tip + ".." + head).splitlines()
     build = worker_identity.expected()
+    review = review_guard.snapshot(root)
     identity = [
+        review,
         build["digest"],
         target,
         git(root, "ls-files", "--stage", "-z") if not create else "",
@@ -323,6 +325,7 @@ def fingerprint(root: Path, prior: str) -> dict:
         upstream=upstream,
         remotes=remote.splitlines(),
         dirty=status_text[:6000],
+        review=review,
         build=build,
         token=checksum.hexdigest(),
         path=str(root),
@@ -416,6 +419,8 @@ def start(
         raise ValueError("Review and approve the initial Git commit first.")
     if mode not in MODES or client not in CLIENTS:
         raise ValueError("Choose a run scope and subscription.")
+    if not retry_push and mode != "verify" and preview.get("review", {}).get("blocked"):
+        raise ValueError(preview["review"]["blocked"])
     push = mode != "verify" and packet.get("push") is True
     if push and not preview["target"]:
         raise ValueError("Set an upstream and reconcile the branch before pushing.")
@@ -449,6 +454,13 @@ def start(
         except BlockingIOError as exc:
             raise ValueError("A worker already owns this project.") from exc
         previous = load(folder / "state")
+        if (
+            previous.get("root") == str(root)
+            and previous.get("review")
+            and not preview.get("review")
+            and not retry_push
+        ):
+            raise ValueError("Restore the missing review evidence before starting more work.")
         if previous.get("install"):
             raise ValueError("Finish the interrupted local commit before starting more work.")
         if packet.get("previous") != previous.get("id", ""):
@@ -457,6 +469,7 @@ def start(
         run = dict(
             version=VERSION,
             build=preview["build"],
+            review=preview.get("review", {}),
             id=uuid4().hex,
             previous=packet["previous"],
             token=preview["token"],
@@ -480,6 +493,8 @@ def start(
                 raise ValueError("Resolve the pending push before starting more work.")
             run.update(
                 mode="publish",
+                review=previous.get("review", {}),
+                held=previous.get("held"),
                 push=True,
                 committed=previous["delivery"]["revision"],
                 delivery=previous["delivery"],
@@ -591,6 +606,8 @@ def execute(session):
     root = Path.cwd()
     if str(root) != r["root"] or fingerprint(root, r["previous"])["token"] != r["token"]:
         raise ValueError("Checkout changed before startup. Review again.")
+    if r["mode"] not in ("publish", "verify") and r["review"] != review_guard.snapshot(root):
+        raise ValueError("Review changed after preview.")
     if r["mode"] == "publish":
         from mcloop.managed import publish
 

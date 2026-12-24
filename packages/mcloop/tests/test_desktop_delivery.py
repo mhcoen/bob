@@ -374,3 +374,93 @@ def test_preview_tracks_index_even_with_same_status(history):
     second = fingerprint(root, "")
     assert first["dirty"] == second["dirty"]
     assert first["token"] != second["token"]
+
+
+@pytest.fixture
+def reviewed(history):
+    import json
+
+    from duplo.review_policy import render_design
+
+    root, remote, base, session = history
+    fixture = Path(__file__).parents[2] / "duplo/tests/fixtures/review_v1.json"
+    example = json.loads(fixture.read_text())["accepted"]
+    (root / ".duplo").mkdir()
+    (root / ".duplo/software-design.json").write_text(
+        json.dumps(dict(schema_version=1, attempts=[example["design"]]))
+    )
+    (root / ".duplo/design-plan.json").write_text(json.dumps(example["plan"]))
+    (root / "SPEC.md").write_text(example["spec"])
+    (root / "SOFTWARE_DESIGN.md").write_text(render_design(example["design"]))
+    (root / "PLAN.md").write_text(example["plan"]["candidate"])
+    session.folder = root.parent
+    preview = fingerprint(root, "")
+    session.run.update(
+        id="reviewed",
+        before=base,
+        branch="main",
+        push=False,
+        documents=preview["documents"],
+        review=preview["review"],
+    )
+    return root, remote, base, session
+
+
+def test_reviewed_completion_and_automatic_check_across_restart(reviewed, monkeypatch):
+    root, remote, base, session = reviewed
+    monkeypatch.setattr(display, "operator", session)
+    with Candidate(session, root) as work:
+        session.candidate = work
+        checklist = work.path / "PLAN.md"
+        task = find_next(parse(checklist))
+        receipt = completion.Completion.begin(
+            work.path, checklist, [task], command="check", output="pass", baseline=base
+        )
+        revision = work.complete("first", [task], checklist)
+        receipt.advance("commit_returned", commit_hash=revision)
+        receipt.advance("plan_updated", plan_after=checklist.read_text())
+        receipt.advance("settled", ledger="verified")
+    assert fingerprint(root, "")["review"] == session.run["review"]
+    session.run.update(before=revision, documents=[], id="second")
+    with Candidate(session, root) as work:
+        session.candidate = work
+        checklist = work.path / "PLAN.md"
+        task = find_next(parse(checklist))
+        assert task.task_id == "T-000002"
+        work.complete("second", [task], checklist, reason="AUTO run_cli passed")
+        work.deliver()
+    assert fingerprint(root, "")["review"] == session.run["review"]
+    assert (root / "PLAN.md").read_text().count("[x]") == 2
+    command(root, "restore", "--source", "HEAD^", "--", "PLAN.md")
+    assert "reconciliation" in fingerprint(root, "")["review"]["blocked"]
+
+
+def test_reviewed_change_before_local_delivery(reviewed):
+    root, remote, base, session = reviewed
+    with pytest.raises(ValueError, match="SPEC.md changed"):
+        with Candidate(session, root) as work:
+            checklist = work.path / "PLAN.md"
+            (root / "SPEC.md").write_text("New requirement")
+            work.complete("first", [find_next(parse(checklist))], checklist)
+    assert work.path.exists()
+    assert command(root, "rev-parse", "HEAD").decode().strip() == base
+    assert "[x]" not in (root / "PLAN.md").read_text()
+
+
+def test_reviewed_change_after_local_delivery_holds_retry(reviewed):
+    root, remote, base, session = reviewed
+    with Candidate(session, root) as work:
+        checklist = work.path / "PLAN.md"
+        revision = work.complete(
+            "one", [find_next(parse(checklist))], checklist, reason="Confirmed"
+        )
+        spec = root / "SPEC.md"
+        original = spec.read_text()
+        spec.write_text("Changed")
+        with pytest.raises(PublicationPaused, match="SPEC.md changed"):
+            publish(session, root, revision)
+        spec.write_text(original)
+        with pytest.raises(PublicationPaused, match="renewed verification"):
+            publish(session, root, revision)
+    assert session.run["held"]
+    assert command(remote, "rev-parse", "main").decode().strip() == session.run["target"]["tip"]

@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from uuid import uuid4
 
-from mcloop import display
+from mcloop import display, review_guard
 from mcloop.delivery import deliver_files, resume_handoff, stage_files
 from mcloop.desktop import destination, environment, fingerprint, fix_options, git, load, store
 
@@ -63,6 +63,15 @@ def publish(session, root, revision):
                 )
             if destination(root) != target or git(root, "rev-parse", "HEAD") != revision:
                 raise display.PublicationPaused("Destination changed while checking the remote.")
+            try:
+                if session.run.get("held"):
+                    raise ValueError("This revision requires renewed verification.")
+                review_guard.check(root, session.run, settled=True)
+            except (ValueError, OSError) as exc:
+                session.publish(held=True)
+                raise display.PublicationPaused(
+                    f"Kept {revision[:12]} locally. {exc} Reverify before publication."
+                ) from exc
             command(
                 root,
                 "-c",
@@ -105,6 +114,7 @@ def finish_delivery(root, folder, run):
     plan_after = command(root, "show", revision + ":" + intent["plan"]).decode()
     head = git(root, "rev-parse", "HEAD")
     if head == base:
+        review_guard.check(root, run, alternate=intent.get("reviewedPlan"))
 
         def unstaged_paths():
             return command(
@@ -135,9 +145,11 @@ def finish_delivery(root, folder, run):
             shutil.rmtree(scratch, ignore_errors=True)
         if git(root, "symbolic-ref", "HEAD") != branch:
             raise ValueError("The branch changed during recovery.")
+        review_guard.check(root, run, alternate=intent.get("reviewedPlan"))
         command(root, "update-ref", "-m", "McLoop: recover verified task", branch, revision, base)
     elif head != revision or run.get("handoff"):
         raise ValueError("The branch moved. Kept the verified commit and all edits.")
+    review_guard.finish(root, run, intent)
     completion.finish_receipts(root, records, revision, plan_after)
     if _read_task_baseline(root) == base:
         (root / ".mcloop/task-baseline").unlink(missing_ok=True)
@@ -173,11 +185,43 @@ class Candidate:
         self.ticked = {}
         self.included = set(session.run["documents"])
         self.keep = False
+        self.progress = []
+        self.reviewed = session.run.get("review", {}).get("files", {}).get("PLAN.md")
+
+    def check_review(self, settled=False):
+        run = self.session.run
+        review_guard.check(self.root, run, settled=settled)
+        if self.reviewed:
+            review_guard.matches(
+                self.path,
+                dict(run["review"]["files"], **{"PLAN.md": self.reviewed}),
+                candidate=True,
+            )
+
+    def transition(self, before, ids, action, reason):
+        if not self.reviewed:
+            return
+        if hashlib.sha256(before.encode()).hexdigest() != self.reviewed:
+            raise ValueError("Private plan differs from approved work.")
+        after = (self.path / "PLAN.md").read_bytes()
+        record = review_guard.decision(self.root, before, after.decode(), ids, action, reason)
+        if action != "complete" or not self.receipt_id:
+            self.progress.append(record)
+        self.reviewed = hashlib.sha256(after).hexdigest()
 
     def __enter__(self):
         from mcloop.git_ops import _ensure_git, _stage_safe
 
         root, path = self.root, self.path
+        review_guard.check(root, self.session.run, settled=True)
+        if (
+            self.reviewed
+            and (root / ".git").exists()
+            and git(
+                root, "ls-files", "--", ".duplo/software-design.json", ".duplo/design-plan.json"
+            )
+        ):
+            raise ValueError("Remove private review receipts from Git tracking before delivery.")
         if not self.session.run["before"]:
             _ensure_git(root)
             if not git(root, "rev-parse", "--verify", "HEAD", optional=True):
@@ -227,6 +271,7 @@ class Candidate:
 
         _ensure_bugs_file(path / "BUGS.md")
         self.session.publish(candidate=str(path))
+        self.check_review()
         return self
 
     def __exit__(self, kind, exc, tb):
@@ -261,6 +306,7 @@ class Candidate:
             return
         self.keep = True
         try:
+            self.check_review()
             self.check_base()
             from mcloop.git_ops import _stage_safe
 
@@ -437,14 +483,18 @@ class Candidate:
         patch += b"".join(r["patch"] for r in self.manual.values() if r["kind"] == "edit")
         return patch
 
-    def complete(self, message, tasks, plan):
+    def complete(self, message, tasks, plan, *, reason="verified task"):
         from mcloop._planfile_compat import check_off
         from mcloop.git_ops import _sanitize_commit_msg, _stage_safe
 
+        self.check_review()
         self.check_base()
+        before = plan.read_bytes().decode() if self.reviewed and plan.name == "PLAN.md" else None
         for task in tasks:
             check_off(plan, task)
             self.ticked[id(task)] = task
+        if before is not None:
+            self.transition(before, [task.task_id for task in tasks], "complete", reason)
         # Discard staging decisions from tools in the private checkout.
         command(self.path, "read-tree", "HEAD")
         _stage_safe(self.path, label="verified task")
@@ -494,17 +544,27 @@ class Candidate:
             receipt=self.receipt_id,
             execution=self.execution_id,
         )
+        self.check_review()
+        if self.reviewed:
+            if (
+                hashlib.sha256(command(self.path, "show", revision + ":PLAN.md")).hexdigest()
+                != self.reviewed
+            ):
+                raise ValueError("Committed plan differs from the verified task.")
+            intent.update(reviewedPlan=self.reviewed, progress=self.progress)
         self.receipt_id = None
         try:
             patch = self.manual_patch(revision, names)
             with deliver_files(
                 self, revision, names - self.manual.keys(), command, intent=intent, patch=patch
             ):
+                review_guard.check(self.root, self.session.run, alternate=self.reviewed)
                 stage_files(self.root, self.base, revision, patch, command)
-        except RuntimeError:
+        except (RuntimeError, ValueError):
             self.keep = True
             self.session.publish(install=None, handoff=None)
             raise
+        review_guard.check(self.root, self.session.run, alternate=self.reviewed)
         command(
             self.root,
             "update-ref",
@@ -514,6 +574,8 @@ class Candidate:
             revision,
             self.base,
         )
+        review_guard.finish(self.root, self.session.run, intent)
+        self.progress = []
         self.record.unlink(missing_ok=True)
         (self.root / ".mcloop/task-baseline").unlink(missing_ok=True)
         self.base = revision

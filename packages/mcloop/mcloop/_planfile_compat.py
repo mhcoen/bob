@@ -636,6 +636,19 @@ def _mark_failed_idless(path: Path, task: Task) -> None:
     raise ValueError(f"mark_failed could not locate id-less task at line {task.line_number + 1}")
 
 
+def _change_status(path, operation, ids, action, reason):
+    from mcloop import display
+
+    path = Path(path)
+    work = display.candidate()
+    managed = path.name == "PLAN.md" and work and work.reviewed
+    if managed:
+        before = path.read_bytes().decode()
+    _update_with_retry(path, operation)
+    if managed and path.read_bytes() != before.encode():
+        work.transition(before, ids, action, reason)
+
+
 def mark_failed(path: str | Path, task: Task) -> None:
     """Mark ``task`` failed by id; callers must reserve this for retry exhaustion.
 
@@ -647,7 +660,13 @@ def mark_failed(path: str | Path, task: Task) -> None:
         _mark_failed_idless(Path(path), task)
         return
     task_id = _require_task_id(task, "mark_failed")
-    _update_with_retry(Path(path), lambda plan: fail_task(plan, task_id, "failed")[0])
+    _change_status(
+        path,
+        lambda plan: fail_task(plan, task_id, "failed")[0],
+        [task_id],
+        "fail",
+        "Task failed or skipped on interruption",
+    )
 
 
 def _reset_failed_idless(path: Path, task: Task) -> None:
@@ -706,7 +725,13 @@ def reset_task(path: str | Path, task: Task) -> None:
         _reset_failed_idless(Path(path), task)
         return
     task_id = _require_task_id(task, "reset_task")
-    _update_with_retry(Path(path), lambda plan: _reset_task_op(plan, task_id)[0])
+    _change_status(
+        path,
+        lambda plan: _reset_task_op(plan, task_id)[0],
+        [task_id],
+        "retry",
+        "Operator requested retry",
+    )
 
 
 def clear_failed_markers(path: str | Path) -> int:
@@ -727,7 +752,13 @@ def clear_failed_markers(path: str | Path) -> int:
     count = _count_failed(before)
     if count == 0:
         return 0
-    _update_with_retry(p, clear_failed)
+    _change_status(
+        p,
+        clear_failed,
+        [t.task_id for t in _iter_plan_tasks(before) if t.status == TaskStatus.FAILED],
+        "retry",
+        "Operator cleared all failed tasks",
+    )
     return count
 
 

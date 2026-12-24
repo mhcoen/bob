@@ -6,9 +6,10 @@ import contextlib
 import difflib
 import json
 import os
+import re
 import sys
 import tempfile
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -46,18 +47,35 @@ def capture(root, stage, kind, objective="", selected=None):
         or len(objective) > 4000
     ):
         raise ValueError("Choose design, plan or revision and a short objective.")
-    from .review_status import inspect
+    from .review_status import inspect, progress
 
     if kind in ("plan", "revise"):
         fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
         try:
             status = inspect(fd, root)
+            receipt = read(fd, RECEIPT)
+            if status["state"] == "unknown":
+                raise ValueError(status["detail"])
+            if receipt is not None:
+                previous_plan = json.loads(receipt)
+                if previous_plan.get("accepted") is True:
+                    baseline = previous_plan["candidate"]
+                    if (
+                        previous_plan.get("schema_version") != 1
+                        or digest(baseline) != previous_plan["candidate_digest"]
+                    ):
+                        raise ValueError("Restore the accepted plan receipt before review.")
+                    approved = []
+                    current = (read(fd, PLAN) or b"").decode()
+                    if not progress(fd, root, baseline, current, verified=approved):
+                        if kind != "revise" or not approved:
+                            raise ValueError(
+                                "Reconcile progress first. Use revision for changed pending work."
+                            )
+                        validate_revision(parse_plan(approved[0]), parse_plan(current))
         finally:
             os.close(fd)
-        if status["state"] == "gap":
-            raise ValueError(
-                "Unexplained progress. Reconcile the missing completion before review."
-            )
+
     stage.mkdir(exist_ok=True, mode=0o700)
     files = {}
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -160,6 +178,11 @@ def capture(root, stage, kind, objective="", selected=None):
     )
     if kind != "design":
         summary["criteria"] = criteria
+    summary["globalConfig"] = sha(
+        (Path.home() / ".orchestra/config.json").read_bytes()
+        if (Path.home() / ".orchestra/config.json").is_file()
+        else None
+    )
     summary["token"] = digest(summary)
     return summary, spec, inputs, original
 
@@ -189,6 +212,13 @@ def existing_plan(stage, original, session, record, summary):
             session.call("revision-author", author, EDIT_INSTRUCTIONS, context)
         )
         candidate = apply_edits(before, edits)
+    # Replace only generated bindings, preserving the rest of each phase.
+    pattern = r"^Software design: SOFTWARE_DESIGN\.md; sha256:[a-f0-9]{64}; decisions: [A-Za-z0-9_, -]+\.\s*"
+    candidate = replace(
+        candidate,
+        phases=tuple(replace(p, prose=re.sub(pattern, "", p.prose)) for p in candidate.phases),
+    )
+    candidate = software_design.bind_phase_plan(candidate, record, [])
     validate_revision(before, candidate)
     validate_milestones(candidate, required=True)
     required = dict.fromkeys(PLAN_CHECKS, True)
@@ -233,6 +263,9 @@ def generate(root, job, request, invoke=None):
         raise ValueError("Review inputs changed. Preview again.")
 
     def guarded_call(work, role, prompt, timeout):
+        from bob_tools.models import review_provider
+
+        review_provider(role)
         if role.model not in summary["roles"].values():
             raise ValueError("Model role changed. Preview again.")
         if not invoke:
@@ -354,14 +387,29 @@ def apply(root, job, result, confirm):
                 and design_plan._actors(root)[2] != summary["criteria"]
             ):
                 raise ValueError("Review criteria changed.")
+            global_config = Path.home() / ".orchestra/config.json"
+            if (
+                sha(global_config.read_bytes() if global_config.exists() else None)
+                != summary["globalConfig"]
+            ):
+                raise ValueError("Review settings changed. Preview again.")
             result["state"] = "applying"
             atomic_write_json(job / "result.json", result)
+            if read(fd, ".duplo/.gitignore") is None:
+                replace_exact(
+                    root,
+                    ".duplo/.gitignore",
+                    "absent",
+                    b"/software-design.json\n/design-plan.json\n/reviewed-plan\n/.review-*\n",
+                )
             for name in files_for(summary["kind"]):
                 content = (job / "candidate" / name).read_bytes()
                 if sha(content) != proposed[name]:
                     raise ValueError("Review candidate changed.")
                 if sha(read(fd, name)) != proposed[name]:
                     replace_exact(root, name, summary["files"][name], content)
+            if summary["kind"] != "design" and read(fd, ".duplo/reviewed-plan") is None:
+                replace_exact(root, ".duplo/reviewed-plan", "absent", b"1\n")
             result["state"] = "applied"
             atomic_write_json(job / "result.json", result)
         finally:
