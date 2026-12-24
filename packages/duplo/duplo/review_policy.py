@@ -133,6 +133,8 @@ def _v2_plan(procedure, criteria):
 
 # DESIGN_V1 above is the frozen digest of the released source and assets.
 # New receipt identities depend only on reviewed procedure versions and evidence.
+# test_review_policy.test_review_assets flags asset drift for an explicit version
+# decision. Never use that development-only digest to invalidate receipts.
 DESIGN_RULES = {"author": 1, "review": 1, "judge": 1, "patch": 1, "validation": 1}
 REVIEWERS = ("subscription", "deepseek", "moonshot")
 REVISION_ROUTES = {"desktop": 1, "cli": 1}

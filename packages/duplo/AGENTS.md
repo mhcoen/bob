@@ -624,6 +624,10 @@ ID comments, preserving the sequence when a saved plan is extended.
 
 ### tests/
 
+`test_review_policy.py` pins review assets and inline instructions alongside rule versions.
+For changed review semantics bump the affected version in `review_policy.py`, then
+update the test pin. For compatible edits re-pin with the reason in the commit.
+
 One test file per source module, mirroring the package structure:
 test_claude_cli.py, test_main.py, test_fetcher.py, test_extractor.py, test_selector.py,
 test_questioner.py, test_saver.py, test_initializer.py,

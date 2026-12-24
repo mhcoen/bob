@@ -195,3 +195,79 @@ def test_design_policy_binds_actor_and_correction():
     assert policy.plan_procedure(receipt, []) == "revision"
     assert not policy.plan_procedure(dict(receipt, reviewer_provider="moonshot"), [])
     assert not policy.plan_procedure(dict(receipt, policy=dict(rules, route="desktop")), [])
+
+
+def test_review_assets():
+    """Make changes to review inputs a deliberate compatibility decision in development."""
+    import ast
+    import hashlib
+
+    from bob_tools.planfile.milestones import MILESTONE_INSTRUCTIONS
+    from duplo.plan_author_role import PLAN_AUTHOR_CRITERIA
+
+    root = Path(policy.__file__).parent
+    workflows = root / "workflows"
+    assets = {
+        str(path.relative_to(workflows)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(workflows.rglob("*"))
+        if path.suffix in (".md", ".orc", ".json")
+    }
+    # Collect prompt literals only. Formatting, comments and unrelated changes
+    # to the Python implementation should have no effect on this check.
+    for module in (
+        "bounded_review",
+        "design_plan",
+        "desktop_review",
+        "plan_revision",
+        "revision_edits",
+        "revision_calls",
+    ):
+        tree = ast.parse((root / (module + ".py")).read_text())
+        prompts = []
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "call"
+                and len(node.args) >= 3
+            ):
+                prompt = node.args[2]
+            elif isinstance(node, (ast.Assign, ast.AugAssign)):
+                target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+                if not isinstance(target, ast.Name) or target.id not in {
+                    "REVIEW",
+                    "JUDGE",
+                    "EDIT_INSTRUCTIONS",
+                    "REVIEW_INSTRUCTIONS",
+                    "instructions",
+                    "DEFAULT_OBJECTIVE",
+                    "prefix",
+                }:
+                    continue
+                prompt = node.value
+            else:
+                continue
+            prompts.extend(
+                part.value
+                for part in ast.walk(prompt)
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            )
+        assert prompts, module
+        assets[module] = policy.digest(prompts)
+
+    actual = policy.digest(
+        dict(
+            assets=assets,
+            milestones=MILESTONE_INSTRUCTIONS,
+            criteria=PLAN_AUTHOR_CRITERIA,
+            design=policy.DESIGN_RULES,
+            plan=policy.PROCEDURES,
+            routes=policy.REVISION_ROUTES,
+            validation=policy.VALIDATION_VERSION,
+        )
+    )
+    expected = "3e427f153cb962d7d7e08133bb29261cc3398f2cc62fbccccd970ca1e72aba9f"
+    assert actual == expected, (
+        f"Review assets changed. Bump the affected rule version or re-pin for a compatible "
+        f"change. Current digest {actual}"
+    )
