@@ -1,0 +1,622 @@
+{
+  "accepted": {
+    "design": {
+      "id": "df2495f689aa48d1b6f6ac9b09ce850d",
+      "accepted": true,
+      "policy_digest": "69be2020ae1dee879d4a9d6572310a5239baf72083f047b1bae74375ab9a3b21",
+      "inputs": {
+        "specification": "Local dictation",
+        "requirements": [
+          {
+            "name": "Dictation",
+            "description": "Speech to text",
+            "category": "core"
+          }
+        ],
+        "preferences": [
+          {
+            "platform": "macos",
+            "language": "swift",
+            "constraints": [],
+            "preferences": []
+          }
+        ],
+        "files": {
+          "SPEC.md": "f441122339754c4e3ca39e70c7d5d028274030c92c6e9fa5ef47a0f40f82930f",
+          "local.md": "absent"
+        },
+        "reference_text": {}
+      },
+      "input_digest": "853cd575375f9d7ae681711044c322c873cd556b50f91ff5245d9180da459440",
+      "log_path": ".duplo/review-budget.json",
+      "budget_id": "2ecd40b82e3a49e4a79910b2fb96db92",
+      "review": "{\"findings\": [{\"id\": \"F001\", \"targets\": [\"failure_behavior\"], \"blocking\": true, \"problem\": \"Check delivery after a worker restart.\", \"basis\": \"Delivery ownership needs an explicit policy.\"}]}",
+      "verdict": {
+        "decision": "accept",
+        "feedback": "Reviewed the worker lifetime and recovery policy.",
+        "checks": {
+          "requirements": true,
+          "architecture": true,
+          "alternatives": true,
+          "data_lifecycle": true,
+          "failures": true,
+          "maintainability": true,
+          "verification": true,
+          "unresolved_decisions": true
+        }
+      },
+      "actors": {
+        "author": {
+          "adapter": "claude_code_text",
+          "model": "claude-fable-5-2[1m]"
+        },
+        "reviewer": {
+          "adapter": "codex_text",
+          "model": "gpt-6.2-astra"
+        },
+        "judge_role": {
+          "adapter": "claude_code_text",
+          "model": "claude-fable-5-2[1m]"
+        }
+      },
+      "proposal": "{\"purpose\": \"Insert locally recognized speech into the intended application.\", \"architecture\": \"A coordinator owns capture and schedules a separate inference worker.\", \"data_lifecycle\": \"Persist audio chunks before scheduling inference. Results name their input revision.\", \"failure_behavior\": \"An interrupted worker can retry recognition. Delivery requires a new user action after recovery.\", \"evolution\": \"Keep runtime-specific segmentation behind the worker interface.\", \"verification\": \"Review target selection before testing it. Test assertions may encode mistaken expectations.\", \"assumptions\": [\"Evaluate on Apple Silicon first; revisit platform support after measurements.\"], \"decisions\": [{\"id\": \"D-001\", \"title\": \"Worker ownership\", \"choice\": \"Use a separate inference worker.\", \"rationale\": \"A worker exit leaves capture and saved audio available.\", \"alternatives\": [{\"option\": \"Run inference in the UI process\", \"tradeoff\": \"Simpler calls, with shared failure and memory pressure.\"}], \"consequences\": \"Version the request protocol and account for worker startup.\", \"reconsider_when\": \"Measured startup dominates short dictation latency.\"}], \"coverage\": [{\"requirement\": \"Dictation\", \"decision_ids\": [\"D-001\"], \"explanation\": \"The coordinator owns the session across worker restarts.\"}], \"open_questions\": []}",
+      "findings": [
+        {
+          "id": "F001",
+          "targets": [
+            "failure_behavior"
+          ],
+          "blocking": true,
+          "problem": "Check delivery after a worker restart.",
+          "basis": "Delivery ownership needs an explicit policy.",
+          "status": "resolved",
+          "reason": "Reviewed the worker lifetime and recovery policy."
+        }
+      ],
+      "design": {
+        "purpose": "Insert locally recognized speech into the intended application.",
+        "architecture": "A coordinator owns capture and schedules a separate inference worker.",
+        "data_lifecycle": "Persist audio chunks before scheduling inference. Results name their input revision.",
+        "failure_behavior": "An interrupted worker can retry recognition. Delivery requires a new user action after recovery.",
+        "evolution": "Keep runtime-specific segmentation behind the worker interface.",
+        "verification": "Review target selection before testing it. Test assertions may encode mistaken expectations.",
+        "assumptions": [
+          "Evaluate on Apple Silicon first; revisit platform support after measurements."
+        ],
+        "decisions": [
+          {
+            "id": "D-001",
+            "title": "Worker ownership",
+            "choice": "Use a separate inference worker.",
+            "rationale": "A worker exit leaves capture and saved audio available.",
+            "alternatives": [
+              {
+                "option": "Run inference in the UI process",
+                "tradeoff": "Simpler calls, with shared failure and memory pressure."
+              }
+            ],
+            "consequences": "Version the request protocol and account for worker startup.",
+            "reconsider_when": "Measured startup dominates short dictation latency."
+          }
+        ],
+        "coverage": [
+          {
+            "requirement": "Dictation",
+            "decision_ids": [
+              "D-001"
+            ],
+            "explanation": "The coordinator owns the session across worker restarts."
+          }
+        ],
+        "open_questions": []
+      },
+      "design_digest": "89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3"
+    },
+    "plan": {
+      "schema_version": 1,
+      "design_digest": "89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3",
+      "policy_digest": "8c7f791d27aa0f6c11eaf36310059ca039fa70a8f6c471758c75dc8173037506",
+      "candidate": "<!-- bob-plan-format: 1 -->\n\n## Phase 1: Foundation\n<!-- phase_id: phase_001 -->\n\nSoftware design: SOFTWARE_DESIGN.md; sha256:89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3; decisions: D-001.\n\n- [ ] T-000001: Establish build settings [accept: command-exit: swift build]\n- [ ] T-000002: [AUTO:run_cli] Demonstrate the application path [milestone: scaffold] [demonstrates: input reaches output] [simulated: runtime until phase_002] [replaces: none] [accept: command-exit: python3 smoke.py]\n## Phase 2: Dictation\n<!-- phase_id: phase_002 -->\n\nSoftware design: SOFTWARE_DESIGN.md; sha256:89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3; decisions: D-001.\n\n- [ ] T-000003: Implement Dictation [feat: \"Dictation\"] [accept: command-exit: swift test]\n- [ ] T-000004: [AUTO:run_cli] Demonstrate the application path [milestone: integration] [demonstrates: input reaches output] [simulated: runtime until phase_002] [replaces: none] [accept: command-exit: python3 smoke.py]\n",
+      "candidate_digest": "5672700b4260dc77fdc21f592b433334d59a0ffc41b701994edb425ef75930cc",
+      "accepted": true,
+      "review_budget_id": "2ecd40b82e3a49e4a79910b2fb96db92",
+      "review_status": "complete",
+      "review": {
+        "decision": "accept",
+        "checks": {
+          "requirements": true,
+          "dependencies": true,
+          "interfaces": true,
+          "verification": true,
+          "scope": true,
+          "scaffolded_integration": true,
+          "executable_integration_milestone": true,
+          "task_granularity_5_to_15": true,
+          "batch_user_auto_discipline": true,
+          "feat_fix_annotations_present": true
+        },
+        "feedback": "The feature has a preceding build phase and a verification command."
+      }
+    },
+    "criteria": [
+      {
+        "id": "executable_integration_milestone",
+        "description": "The phase ends with an executable milestone through the assembled program. The first phase establishes an input-to-outcome scaffold. Later phases extend it and replace declared simulations when real implementations become available. Compilation and isolated unit tests alone cannot satisfy the milestone.",
+        "required": true
+      },
+      {
+        "id": "task_granularity_5_to_15",
+        "description": "The phase body has between 5 and 15 top-level checklist items, inclusive.",
+        "required": true
+      },
+      {
+        "id": "batch_user_auto_discipline",
+        "description": "[BATCH] marks only parents whose subtasks are all concrete (file paths, function names, explicit values) and need no design decisions, and never a parent that contains a [USER] or [AUTO] subtask. [USER] is reserved for genuinely human-only checks with no scriptable form; any scriptable verification uses a helper-script task plus an [AUTO:run_cli] task instead of a [USER] task. Document and test-expectation reviews are ordinary model tasks unless accepted criteria explicitly require a human reviewer. Review tasks name their inputs, report path and conditions for escalating unresolved disagreements; they do not require the user to reapprove an accepted design during implementation.",
+        "required": true
+      },
+      {
+        "id": "feat_fix_annotations_present",
+        "description": "Every task implementing a feature from the input list ends with a [feat: \"...\"] annotation; tasks that fix a bug or issue end with a [fix: \"...\"] annotation; scaffolding or structural tasks that map to no feature carry no feat or fix annotation.",
+        "required": true
+      }
+    ],
+    "spec": "## Purpose\nLocal dictation with recoverable recordings.\n",
+    "after": "<!-- bob-plan-format: 1 -->\n\n## Phase 1: Foundation\n<!-- phase_id: phase_001 -->\n\nSoftware design: SOFTWARE_DESIGN.md; sha256:89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3; decisions: D-001.\n\n- [x] T-000001: Establish build settings [accept: command-exit: swift build] <!-- completed_at: 2026-12-24T05:16:07Z -->\n- [ ] T-000002: [AUTO:run_cli] Demonstrate the application path [milestone: scaffold] [demonstrates: input reaches output] [simulated: runtime until phase_002] [replaces: none] [accept: command-exit: python3 smoke.py]\n## Phase 2: Dictation\n<!-- phase_id: phase_002 -->\n\nSoftware design: SOFTWARE_DESIGN.md; sha256:89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3; decisions: D-001.\n\n- [ ] T-000003: Implement Dictation [feat: \"Dictation\"] [accept: command-exit: swift test]\n- [ ] T-000004: [AUTO:run_cli] Demonstrate the application path [milestone: integration] [demonstrates: input reaches output] [simulated: runtime until phase_002] [replaces: none] [accept: command-exit: python3 smoke.py]\n",
+    "stale": "## Purpose\nLocal dictation with recoverable recordings.\nChanged.\n"
+  },
+  "rejected": {
+    "design": {
+      "id": "6759af002ed941df938ea18fe9c908bc",
+      "accepted": true,
+      "policy_digest": "69be2020ae1dee879d4a9d6572310a5239baf72083f047b1bae74375ab9a3b21",
+      "inputs": {
+        "specification": "Local dictation",
+        "requirements": [
+          {
+            "name": "Dictation",
+            "description": "Speech to text",
+            "category": "core"
+          }
+        ],
+        "preferences": [
+          {
+            "platform": "macos",
+            "language": "swift",
+            "constraints": [],
+            "preferences": []
+          }
+        ],
+        "files": {
+          "SPEC.md": "f441122339754c4e3ca39e70c7d5d028274030c92c6e9fa5ef47a0f40f82930f",
+          "local.md": "absent"
+        },
+        "reference_text": {}
+      },
+      "input_digest": "853cd575375f9d7ae681711044c322c873cd556b50f91ff5245d9180da459440",
+      "log_path": ".duplo/review-budget.json",
+      "budget_id": "7dae81ffae9b45e497bcfb90a525ea88",
+      "review": "{\"findings\": [{\"id\": \"F001\", \"targets\": [\"failure_behavior\"], \"blocking\": true, \"problem\": \"Check delivery after a worker restart.\", \"basis\": \"Delivery ownership needs an explicit policy.\"}]}",
+      "verdict": {
+        "decision": "accept",
+        "feedback": "Reviewed the worker lifetime and recovery policy.",
+        "checks": {
+          "requirements": true,
+          "architecture": true,
+          "alternatives": true,
+          "data_lifecycle": true,
+          "failures": true,
+          "maintainability": true,
+          "verification": true,
+          "unresolved_decisions": true
+        }
+      },
+      "actors": {
+        "author": {
+          "adapter": "claude_code_text",
+          "model": "claude-fable-5-2[1m]"
+        },
+        "reviewer": {
+          "adapter": "codex_text",
+          "model": "gpt-6.2-astra"
+        },
+        "judge_role": {
+          "adapter": "claude_code_text",
+          "model": "claude-fable-5-2[1m]"
+        }
+      },
+      "proposal": "{\"purpose\": \"Insert locally recognized speech into the intended application.\", \"architecture\": \"A coordinator owns capture and schedules a separate inference worker.\", \"data_lifecycle\": \"Persist audio chunks before scheduling inference. Results name their input revision.\", \"failure_behavior\": \"An interrupted worker can retry recognition. Delivery requires a new user action after recovery.\", \"evolution\": \"Keep runtime-specific segmentation behind the worker interface.\", \"verification\": \"Review target selection before testing it. Test assertions may encode mistaken expectations.\", \"assumptions\": [\"Evaluate on Apple Silicon first; revisit platform support after measurements.\"], \"decisions\": [{\"id\": \"D-001\", \"title\": \"Worker ownership\", \"choice\": \"Use a separate inference worker.\", \"rationale\": \"A worker exit leaves capture and saved audio available.\", \"alternatives\": [{\"option\": \"Run inference in the UI process\", \"tradeoff\": \"Simpler calls, with shared failure and memory pressure.\"}], \"consequences\": \"Version the request protocol and account for worker startup.\", \"reconsider_when\": \"Measured startup dominates short dictation latency.\"}], \"coverage\": [{\"requirement\": \"Dictation\", \"decision_ids\": [\"D-001\"], \"explanation\": \"The coordinator owns the session across worker restarts.\"}], \"open_questions\": []}",
+      "findings": [
+        {
+          "id": "F001",
+          "targets": [
+            "failure_behavior"
+          ],
+          "blocking": true,
+          "problem": "Check delivery after a worker restart.",
+          "basis": "Delivery ownership needs an explicit policy.",
+          "status": "resolved",
+          "reason": "Reviewed the worker lifetime and recovery policy."
+        }
+      ],
+      "design": {
+        "purpose": "Insert locally recognized speech into the intended application.",
+        "architecture": "A coordinator owns capture and schedules a separate inference worker.",
+        "data_lifecycle": "Persist audio chunks before scheduling inference. Results name their input revision.",
+        "failure_behavior": "An interrupted worker can retry recognition. Delivery requires a new user action after recovery.",
+        "evolution": "Keep runtime-specific segmentation behind the worker interface.",
+        "verification": "Review target selection before testing it. Test assertions may encode mistaken expectations.",
+        "assumptions": [
+          "Evaluate on Apple Silicon first; revisit platform support after measurements."
+        ],
+        "decisions": [
+          {
+            "id": "D-001",
+            "title": "Worker ownership",
+            "choice": "Use a separate inference worker.",
+            "rationale": "A worker exit leaves capture and saved audio available.",
+            "alternatives": [
+              {
+                "option": "Run inference in the UI process",
+                "tradeoff": "Simpler calls, with shared failure and memory pressure."
+              }
+            ],
+            "consequences": "Version the request protocol and account for worker startup.",
+            "reconsider_when": "Measured startup dominates short dictation latency."
+          }
+        ],
+        "coverage": [
+          {
+            "requirement": "Dictation",
+            "decision_ids": [
+              "D-001"
+            ],
+            "explanation": "The coordinator owns the session across worker restarts."
+          }
+        ],
+        "open_questions": []
+      },
+      "design_digest": "89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3"
+    },
+    "plan": {
+      "schema_version": 1,
+      "design_digest": "89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3",
+      "policy_digest": "8c7f791d27aa0f6c11eaf36310059ca039fa70a8f6c471758c75dc8173037506",
+      "candidate": "<!-- bob-plan-format: 1 -->\n\n## Phase 1: Foundation\n<!-- phase_id: phase_001 -->\n\nSoftware design: SOFTWARE_DESIGN.md; sha256:89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3; decisions: D-001.\n\n- [ ] T-000001: Establish build settings [accept: command-exit: swift build]\n- [ ] T-000002: [AUTO:run_cli] Demonstrate the application path [milestone: scaffold] [demonstrates: input reaches output] [simulated: runtime until phase_002] [replaces: none] [accept: command-exit: python3 smoke.py]\n## Phase 2: Dictation\n<!-- phase_id: phase_002 -->\n\nSoftware design: SOFTWARE_DESIGN.md; sha256:89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3; decisions: D-001.\n\n- [ ] T-000003: Implement Dictation [feat: \"Dictation\"] [accept: command-exit: swift test]\n- [ ] T-000004: [AUTO:run_cli] Demonstrate the application path [milestone: integration] [demonstrates: input reaches output] [simulated: runtime until phase_002] [replaces: none] [accept: command-exit: python3 smoke.py]\n",
+      "candidate_digest": "5672700b4260dc77fdc21f592b433334d59a0ffc41b701994edb425ef75930cc",
+      "accepted": false,
+      "review_budget_id": "7dae81ffae9b45e497bcfb90a525ea88",
+      "review_status": "complete",
+      "review": {
+        "decision": "reject",
+        "checks": {
+          "requirements": false,
+          "dependencies": false,
+          "interfaces": false,
+          "verification": false,
+          "scope": false,
+          "scaffolded_integration": false,
+          "executable_integration_milestone": true,
+          "task_granularity_5_to_15": true,
+          "batch_user_auto_discipline": true,
+          "feat_fix_annotations_present": true
+        },
+        "feedback": "The feature has a preceding build phase and a verification command."
+      }
+    },
+    "criteria": [
+      {
+        "id": "executable_integration_milestone",
+        "description": "The phase ends with an executable milestone through the assembled program. The first phase establishes an input-to-outcome scaffold. Later phases extend it and replace declared simulations when real implementations become available. Compilation and isolated unit tests alone cannot satisfy the milestone.",
+        "required": true
+      },
+      {
+        "id": "task_granularity_5_to_15",
+        "description": "The phase body has between 5 and 15 top-level checklist items, inclusive.",
+        "required": true
+      },
+      {
+        "id": "batch_user_auto_discipline",
+        "description": "[BATCH] marks only parents whose subtasks are all concrete (file paths, function names, explicit values) and need no design decisions, and never a parent that contains a [USER] or [AUTO] subtask. [USER] is reserved for genuinely human-only checks with no scriptable form; any scriptable verification uses a helper-script task plus an [AUTO:run_cli] task instead of a [USER] task. Document and test-expectation reviews are ordinary model tasks unless accepted criteria explicitly require a human reviewer. Review tasks name their inputs, report path and conditions for escalating unresolved disagreements; they do not require the user to reapprove an accepted design during implementation.",
+        "required": true
+      },
+      {
+        "id": "feat_fix_annotations_present",
+        "description": "Every task implementing a feature from the input list ends with a [feat: \"...\"] annotation; tasks that fix a bug or issue end with a [fix: \"...\"] annotation; scaffolding or structural tasks that map to no feature carry no feat or fix annotation.",
+        "required": true
+      }
+    ],
+    "spec": "## Purpose\nLocal dictation with recoverable recordings.\n"
+  },
+  "interrupted": {
+    "design": {
+      "id": "8f0f4e0f1a6b4d9484f1eecb91ff606a",
+      "accepted": true,
+      "policy_digest": "69be2020ae1dee879d4a9d6572310a5239baf72083f047b1bae74375ab9a3b21",
+      "inputs": {
+        "specification": "Local dictation",
+        "requirements": [
+          {
+            "name": "Dictation",
+            "description": "Speech to text",
+            "category": "core"
+          }
+        ],
+        "preferences": [
+          {
+            "platform": "macos",
+            "language": "swift",
+            "constraints": [],
+            "preferences": []
+          }
+        ],
+        "files": {
+          "SPEC.md": "f441122339754c4e3ca39e70c7d5d028274030c92c6e9fa5ef47a0f40f82930f",
+          "local.md": "absent"
+        },
+        "reference_text": {}
+      },
+      "input_digest": "853cd575375f9d7ae681711044c322c873cd556b50f91ff5245d9180da459440",
+      "log_path": ".duplo/review-budget.json",
+      "budget_id": "2b7753efd19b4378be902c8639740a6e",
+      "review": "{\"findings\": [{\"id\": \"F001\", \"targets\": [\"failure_behavior\"], \"blocking\": true, \"problem\": \"Check delivery after a worker restart.\", \"basis\": \"Delivery ownership needs an explicit policy.\"}]}",
+      "verdict": {
+        "decision": "accept",
+        "feedback": "Reviewed the worker lifetime and recovery policy.",
+        "checks": {
+          "requirements": true,
+          "architecture": true,
+          "alternatives": true,
+          "data_lifecycle": true,
+          "failures": true,
+          "maintainability": true,
+          "verification": true,
+          "unresolved_decisions": true
+        }
+      },
+      "actors": {
+        "author": {
+          "adapter": "claude_code_text",
+          "model": "claude-fable-5-2[1m]"
+        },
+        "reviewer": {
+          "adapter": "codex_text",
+          "model": "gpt-6.2-astra"
+        },
+        "judge_role": {
+          "adapter": "claude_code_text",
+          "model": "claude-fable-5-2[1m]"
+        }
+      },
+      "proposal": "{\"purpose\": \"Insert locally recognized speech into the intended application.\", \"architecture\": \"A coordinator owns capture and schedules a separate inference worker.\", \"data_lifecycle\": \"Persist audio chunks before scheduling inference. Results name their input revision.\", \"failure_behavior\": \"An interrupted worker can retry recognition. Delivery requires a new user action after recovery.\", \"evolution\": \"Keep runtime-specific segmentation behind the worker interface.\", \"verification\": \"Review target selection before testing it. Test assertions may encode mistaken expectations.\", \"assumptions\": [\"Evaluate on Apple Silicon first; revisit platform support after measurements.\"], \"decisions\": [{\"id\": \"D-001\", \"title\": \"Worker ownership\", \"choice\": \"Use a separate inference worker.\", \"rationale\": \"A worker exit leaves capture and saved audio available.\", \"alternatives\": [{\"option\": \"Run inference in the UI process\", \"tradeoff\": \"Simpler calls, with shared failure and memory pressure.\"}], \"consequences\": \"Version the request protocol and account for worker startup.\", \"reconsider_when\": \"Measured startup dominates short dictation latency.\"}], \"coverage\": [{\"requirement\": \"Dictation\", \"decision_ids\": [\"D-001\"], \"explanation\": \"The coordinator owns the session across worker restarts.\"}], \"open_questions\": []}",
+      "findings": [
+        {
+          "id": "F001",
+          "targets": [
+            "failure_behavior"
+          ],
+          "blocking": true,
+          "problem": "Check delivery after a worker restart.",
+          "basis": "Delivery ownership needs an explicit policy.",
+          "status": "resolved",
+          "reason": "Reviewed the worker lifetime and recovery policy."
+        }
+      ],
+      "design": {
+        "purpose": "Insert locally recognized speech into the intended application.",
+        "architecture": "A coordinator owns capture and schedules a separate inference worker.",
+        "data_lifecycle": "Persist audio chunks before scheduling inference. Results name their input revision.",
+        "failure_behavior": "An interrupted worker can retry recognition. Delivery requires a new user action after recovery.",
+        "evolution": "Keep runtime-specific segmentation behind the worker interface.",
+        "verification": "Review target selection before testing it. Test assertions may encode mistaken expectations.",
+        "assumptions": [
+          "Evaluate on Apple Silicon first; revisit platform support after measurements."
+        ],
+        "decisions": [
+          {
+            "id": "D-001",
+            "title": "Worker ownership",
+            "choice": "Use a separate inference worker.",
+            "rationale": "A worker exit leaves capture and saved audio available.",
+            "alternatives": [
+              {
+                "option": "Run inference in the UI process",
+                "tradeoff": "Simpler calls, with shared failure and memory pressure."
+              }
+            ],
+            "consequences": "Version the request protocol and account for worker startup.",
+            "reconsider_when": "Measured startup dominates short dictation latency."
+          }
+        ],
+        "coverage": [
+          {
+            "requirement": "Dictation",
+            "decision_ids": [
+              "D-001"
+            ],
+            "explanation": "The coordinator owns the session across worker restarts."
+          }
+        ],
+        "open_questions": []
+      },
+      "design_digest": "89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3"
+    },
+    "plan": {
+      "schema_version": 1,
+      "design_digest": "89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3",
+      "policy_digest": "8c7f791d27aa0f6c11eaf36310059ca039fa70a8f6c471758c75dc8173037506",
+      "candidate": "<!-- bob-plan-format: 1 -->\n\n## Phase 1: Foundation\n<!-- phase_id: phase_001 -->\n\nSoftware design: SOFTWARE_DESIGN.md; sha256:89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3; decisions: D-001.\n\n- [ ] T-000001: Establish build settings [accept: command-exit: swift build]\n- [ ] T-000002: [AUTO:run_cli] Demonstrate the application path [milestone: scaffold] [demonstrates: input reaches output] [simulated: runtime until phase_002] [replaces: none] [accept: command-exit: python3 smoke.py]\n## Phase 2: Dictation\n<!-- phase_id: phase_002 -->\n\nSoftware design: SOFTWARE_DESIGN.md; sha256:89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3; decisions: D-001.\n\n- [ ] T-000003: Implement Dictation [feat: \"Dictation\"] [accept: command-exit: swift test]\n- [ ] T-000004: [AUTO:run_cli] Demonstrate the application path [milestone: integration] [demonstrates: input reaches output] [simulated: runtime until phase_002] [replaces: none] [accept: command-exit: python3 smoke.py]\n",
+      "candidate_digest": "5672700b4260dc77fdc21f592b433334d59a0ffc41b701994edb425ef75930cc",
+      "accepted": false,
+      "review_budget_id": "2b7753efd19b4378be902c8639740a6e",
+      "review_status": "pending"
+    },
+    "criteria": [
+      {
+        "id": "executable_integration_milestone",
+        "description": "The phase ends with an executable milestone through the assembled program. The first phase establishes an input-to-outcome scaffold. Later phases extend it and replace declared simulations when real implementations become available. Compilation and isolated unit tests alone cannot satisfy the milestone.",
+        "required": true
+      },
+      {
+        "id": "task_granularity_5_to_15",
+        "description": "The phase body has between 5 and 15 top-level checklist items, inclusive.",
+        "required": true
+      },
+      {
+        "id": "batch_user_auto_discipline",
+        "description": "[BATCH] marks only parents whose subtasks are all concrete (file paths, function names, explicit values) and need no design decisions, and never a parent that contains a [USER] or [AUTO] subtask. [USER] is reserved for genuinely human-only checks with no scriptable form; any scriptable verification uses a helper-script task plus an [AUTO:run_cli] task instead of a [USER] task. Document and test-expectation reviews are ordinary model tasks unless accepted criteria explicitly require a human reviewer. Review tasks name their inputs, report path and conditions for escalating unresolved disagreements; they do not require the user to reapprove an accepted design during implementation.",
+        "required": true
+      },
+      {
+        "id": "feat_fix_annotations_present",
+        "description": "Every task implementing a feature from the input list ends with a [feat: \"...\"] annotation; tasks that fix a bug or issue end with a [fix: \"...\"] annotation; scaffolding or structural tasks that map to no feature carry no feat or fix annotation.",
+        "required": true
+      }
+    ],
+    "spec": "## Purpose\nLocal dictation with recoverable recordings.\n"
+  },
+  "custom": {
+    "design": {
+      "id": "fcfc010d18a64d0ebe8accc3d92d6b86",
+      "accepted": true,
+      "policy_digest": "69be2020ae1dee879d4a9d6572310a5239baf72083f047b1bae74375ab9a3b21",
+      "inputs": {
+        "specification": "Local dictation",
+        "requirements": [
+          {
+            "name": "Dictation",
+            "description": "Speech to text",
+            "category": "core"
+          }
+        ],
+        "preferences": [
+          {
+            "platform": "macos",
+            "language": "swift",
+            "constraints": [],
+            "preferences": []
+          }
+        ],
+        "files": {
+          "SPEC.md": "f441122339754c4e3ca39e70c7d5d028274030c92c6e9fa5ef47a0f40f82930f",
+          "local.md": "absent"
+        },
+        "reference_text": {}
+      },
+      "input_digest": "853cd575375f9d7ae681711044c322c873cd556b50f91ff5245d9180da459440",
+      "log_path": ".duplo/review-budget.json",
+      "budget_id": "5e3573db75d84c5cb82a60ace7036d60",
+      "review": "{\"findings\": [{\"id\": \"F001\", \"targets\": [\"failure_behavior\"], \"blocking\": true, \"problem\": \"Check delivery after a worker restart.\", \"basis\": \"Delivery ownership needs an explicit policy.\"}]}",
+      "verdict": {
+        "decision": "accept",
+        "feedback": "Reviewed the worker lifetime and recovery policy.",
+        "checks": {
+          "requirements": true,
+          "architecture": true,
+          "alternatives": true,
+          "data_lifecycle": true,
+          "failures": true,
+          "maintainability": true,
+          "verification": true,
+          "unresolved_decisions": true
+        }
+      },
+      "actors": {
+        "author": {
+          "adapter": "claude_code_text",
+          "model": "claude-fable-5-2[1m]"
+        },
+        "reviewer": {
+          "adapter": "codex_text",
+          "model": "gpt-6.2-astra"
+        },
+        "judge_role": {
+          "adapter": "claude_code_text",
+          "model": "claude-fable-5-2[1m]"
+        }
+      },
+      "proposal": "{\"purpose\": \"Insert locally recognized speech into the intended application.\", \"architecture\": \"A coordinator owns capture and schedules a separate inference worker.\", \"data_lifecycle\": \"Persist audio chunks before scheduling inference. Results name their input revision.\", \"failure_behavior\": \"An interrupted worker can retry recognition. Delivery requires a new user action after recovery.\", \"evolution\": \"Keep runtime-specific segmentation behind the worker interface.\", \"verification\": \"Review target selection before testing it. Test assertions may encode mistaken expectations.\", \"assumptions\": [\"Evaluate on Apple Silicon first; revisit platform support after measurements.\"], \"decisions\": [{\"id\": \"D-001\", \"title\": \"Worker ownership\", \"choice\": \"Use a separate inference worker.\", \"rationale\": \"A worker exit leaves capture and saved audio available.\", \"alternatives\": [{\"option\": \"Run inference in the UI process\", \"tradeoff\": \"Simpler calls, with shared failure and memory pressure.\"}], \"consequences\": \"Version the request protocol and account for worker startup.\", \"reconsider_when\": \"Measured startup dominates short dictation latency.\"}], \"coverage\": [{\"requirement\": \"Dictation\", \"decision_ids\": [\"D-001\"], \"explanation\": \"The coordinator owns the session across worker restarts.\"}], \"open_questions\": []}",
+      "findings": [
+        {
+          "id": "F001",
+          "targets": [
+            "failure_behavior"
+          ],
+          "blocking": true,
+          "problem": "Check delivery after a worker restart.",
+          "basis": "Delivery ownership needs an explicit policy.",
+          "status": "resolved",
+          "reason": "Reviewed the worker lifetime and recovery policy."
+        }
+      ],
+      "design": {
+        "purpose": "Insert locally recognized speech into the intended application.",
+        "architecture": "A coordinator owns capture and schedules a separate inference worker.",
+        "data_lifecycle": "Persist audio chunks before scheduling inference. Results name their input revision.",
+        "failure_behavior": "An interrupted worker can retry recognition. Delivery requires a new user action after recovery.",
+        "evolution": "Keep runtime-specific segmentation behind the worker interface.",
+        "verification": "Review target selection before testing it. Test assertions may encode mistaken expectations.",
+        "assumptions": [
+          "Evaluate on Apple Silicon first; revisit platform support after measurements."
+        ],
+        "decisions": [
+          {
+            "id": "D-001",
+            "title": "Worker ownership",
+            "choice": "Use a separate inference worker.",
+            "rationale": "A worker exit leaves capture and saved audio available.",
+            "alternatives": [
+              {
+                "option": "Run inference in the UI process",
+                "tradeoff": "Simpler calls, with shared failure and memory pressure."
+              }
+            ],
+            "consequences": "Version the request protocol and account for worker startup.",
+            "reconsider_when": "Measured startup dominates short dictation latency."
+          }
+        ],
+        "coverage": [
+          {
+            "requirement": "Dictation",
+            "decision_ids": [
+              "D-001"
+            ],
+            "explanation": "The coordinator owns the session across worker restarts."
+          }
+        ],
+        "open_questions": []
+      },
+      "design_digest": "89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3"
+    },
+    "plan": {
+      "schema_version": 1,
+      "design_digest": "89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3",
+      "policy_digest": "77329da02892a66c8dbb2f45bad3654b1decf12999f80bcd8f8ca9eddeea7654",
+      "candidate": "<!-- bob-plan-format: 1 -->\n\n## Phase 1: Foundation\n<!-- phase_id: phase_001 -->\n\nSoftware design: SOFTWARE_DESIGN.md; sha256:89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3; decisions: D-001.\n\n- [ ] T-000001: Establish build settings [accept: command-exit: swift build]\n- [ ] T-000002: [AUTO:run_cli] Demonstrate the application path [milestone: scaffold] [demonstrates: input reaches output] [simulated: runtime until phase_002] [replaces: none] [accept: command-exit: python3 smoke.py]\n## Phase 2: Dictation\n<!-- phase_id: phase_002 -->\n\nSoftware design: SOFTWARE_DESIGN.md; sha256:89cf104ca8c2802993788fa47338a80a8a208a53f4cd24a56bf73870099c51d3; decisions: D-001.\n\n- [ ] T-000003: Implement Dictation [feat: \"Dictation\"] [accept: command-exit: swift test]\n- [ ] T-000004: [AUTO:run_cli] Demonstrate the application path [milestone: integration] [demonstrates: input reaches output] [simulated: runtime until phase_002] [replaces: none] [accept: command-exit: python3 smoke.py]\n",
+      "candidate_digest": "5672700b4260dc77fdc21f592b433334d59a0ffc41b701994edb425ef75930cc",
+      "accepted": true,
+      "review_budget_id": "5e3573db75d84c5cb82a60ace7036d60",
+      "review_status": "complete",
+      "review": {
+        "decision": "accept",
+        "checks": {
+          "requirements": true,
+          "dependencies": true,
+          "interfaces": true,
+          "verification": true,
+          "scope": true,
+          "scaffolded_integration": true,
+          "offline": true
+        },
+        "feedback": "The feature has a preceding build phase and a verification command."
+      }
+    },
+    "criteria": [
+      {
+        "id": "offline",
+        "required": true,
+        "description": "Runs offline"
+      }
+    ],
+    "spec": "## Purpose\nLocal dictation with recoverable recordings.\n"
+  }
+}

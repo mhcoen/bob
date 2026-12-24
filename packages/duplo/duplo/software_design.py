@@ -6,7 +6,6 @@ import dataclasses
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 import jsonschema
@@ -15,6 +14,13 @@ from bob_tools.planfile.fileio import _atomic_write_text
 from orchestra.api.dispatch import _resolve_compound_model_identifiers
 from orchestra.config import OrchestraConfig, RoleBinding, WorkflowConfig, load_config
 
+from duplo.review_policy import (
+    digest as _digest,
+    render_design,
+    policy,
+    compatible,
+    SECTIONS as SECTIONS,
+)
 from duplo.extractor import Feature
 from duplo.file_ops import project_owner
 from duplo.parsing import extract_json
@@ -23,24 +29,10 @@ from duplo.questioner import BuildPreferences
 ASSETS = Path(__file__).parent / "workflows"
 DESIGN_FILE = "SOFTWARE_DESIGN.md"
 STATE_FILE = ".duplo/software-design.json"
-SECTIONS = (
-    "purpose",
-    "architecture",
-    "data_lifecycle",
-    "failure_behavior",
-    "evolution",
-    "verification",
-)
 
 
 class SoftwareDesignError(StateError):
     """Design evidence is missing, stale, or unsuitable for planning."""
-
-
-def _digest(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
-    ).hexdigest()
 
 
 def _schema(name: str) -> dict:
@@ -216,71 +208,6 @@ def design_inputs(
     }
 
 
-def render_design(record: dict) -> str:
-    design = record["design"]
-    lines = [
-        "# Software design",
-        "",
-        f"Design revision: {record['id']}",
-        f"Input digest: {record['input_digest']}",
-        f"Design digest: {record['design_digest']}",
-        "",
-    ]
-    for section in SECTIONS:
-        lines.extend([f"## {section.replace('_', ' ').capitalize()}", "", design[section], ""])
-    lines.extend(["## Assumptions", ""])
-    lines.extend(f"- {a}" for a in design["assumptions"])
-    lines.extend(["", "## Decisions", ""])
-    for decision in design["decisions"]:
-        lines.extend(
-            [
-                f"### {decision['id']}: {decision['title']}",
-                "",
-                decision["choice"],
-                "",
-                decision["rationale"],
-                "",
-                "Alternatives considered:",
-                "",
-            ]
-        )
-        for alternative in decision["alternatives"]:
-            lines.extend([f"- {alternative['option']}: {alternative['tradeoff']}"])
-        lines.extend(
-            [
-                "",
-                f"Consequences: {decision['consequences']}",
-                "",
-                f"Reconsider when: {decision['reconsider_when']}",
-                "",
-            ]
-        )
-    lines.extend(["## Requirement coverage", ""])
-    for row in design["coverage"]:
-        lines.extend(
-            [f"- {row['requirement']} ({', '.join(row['decision_ids'])}): {row['explanation']}"]
-        )
-    lines.extend(["", "## Open questions", ""])
-    for question in design["open_questions"]:
-        lines.extend([f"- {question['question']} Resolution: {question['resolution']}"])
-    if not design["open_questions"]:
-        lines.append("No open questions recorded by this revision.")
-    lines.extend(
-        [
-            "",
-            "## Review",
-            "",
-            record["review"],
-            "",
-            record["verdict"]["feedback"],
-            "",
-            f"Workflow evidence: {record['log_path']}",
-            "",
-        ]
-    )
-    return "\n".join(lines)
-
-
 def _read_state(root: Path) -> dict:
     if (root / STATE_FILE).is_symlink():
         raise SoftwareDesignError("Software-design state must be a regular file.")
@@ -330,7 +257,7 @@ def require_design(root: Path, inputs: dict) -> dict:
     if not state["attempts"] or not state["attempts"][-1]["accepted"]:
         raise SoftwareDesignError("No accepted software design. Run `duplo design` first.")
     record = state["attempts"][-1]
-    if record.get("policy_digest") != _policy_digest():
+    if not compatible(record, "design", _policy_digest()):
         raise SoftwareDesignError(
             "Software-design review policy changed. Run `duplo design --refresh`."
         )
@@ -389,6 +316,7 @@ def ensure_design(root: Path, inputs: dict, *, refresh: bool = False, session=No
             "id": uuid4().hex,
             "accepted": False,
             "policy_digest": _policy_digest(),
+            "policy": policy("design", _policy_digest()),
             "inputs": inputs,
             "input_digest": _digest(inputs),
             "log_path": str(session.path.relative_to(root)),

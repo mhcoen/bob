@@ -13,6 +13,8 @@ detects new files and appends tasks for anything missing.
 
 ### duplo/ (package)
 
+- `review_policy.py` owns versioned receipt fingerprints and the pure design renderer.
+
 - `plan_revision.py`: Implements `duplo revise-plan` from a stopped project.
   Reads accepted design evidence and completion summaries, obtains task edits
   from the configured plan author, and reviews through GLM on OpenRouter.
