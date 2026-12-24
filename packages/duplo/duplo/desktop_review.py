@@ -39,7 +39,7 @@ def files_for(kind):
     return (DESIGN, STATE) if kind == "design" else (PLAN, RECEIPT)
 
 
-def capture(root, stage, kind, objective="", selected=None):
+def capture(root, stage, kind, objective="", selected=None, correction=None):
     """Run spec parsing only against copied inputs. Preview never deploys a workflow."""
     if (
         kind not in ("design", "plan", "revise")
@@ -116,7 +116,7 @@ def capture(root, stage, kind, objective="", selected=None):
                 raise ValueError("Missing review reference: " + ref.path)
     finally:
         os.close(fd)
-    spec, inputs = prepare_inputs(stage)
+    spec, inputs = prepare_inputs(stage, reuse_supplements=kind != "design")
     previous = software_design._read_state(stage)["attempts"]
     if kind == "design":
         if (
@@ -132,13 +132,6 @@ def capture(root, stage, kind, objective="", selected=None):
     else:
         if not previous or not previous[-1]["accepted"] or not prior:
             raise ValueError("Apply the reviewed design first.")
-        saved = previous[-1]["inputs"]
-        if "desktop_snapshots" in saved:
-            inputs["desktop_snapshots"] = saved["desktop_snapshots"]
-        if "Existing design for consideration" in saved["reference_text"]:
-            inputs["reference_text"]["Existing design for consideration"] = saved[
-                "reference_text"
-            ]["Existing design for consideration"]
         if software_design.render_design(previous[-1]).encode() != prior:
             raise ValueError("The design changed. Revisit design review.")
         software_design.require_design(stage, inputs)
@@ -167,6 +160,7 @@ def capture(root, stage, kind, objective="", selected=None):
             raise ValueError("Select fewer reference snapshots.")
     summary = dict(
         kind=kind,
+        correction=digest(correction) if correction else None,
         files=files,
         roles=names,
         limits=asdict(limits),
@@ -257,12 +251,22 @@ def existing_plan(stage, original, session, record, summary):
 def generate(root, job, request, invoke=None):
     stage = job / "candidate"
     summary, spec, inputs, original = capture(
-        root, stage, request["kind"], request.get("objective", ""), request.get("selected")
+        root,
+        stage,
+        request["kind"],
+        request.get("objective", ""),
+        request.get("selected"),
+        request.get("correction"),
     )
     if summary["token"] != request["token"]:
         raise ValueError("Review inputs changed. Preview again.")
 
+    def stopped():
+        if (job / "stop").exists():
+            raise ValueError("Review stopped. No further calls were started.")
+
     def guarded_call(work, role, prompt, timeout):
+        stopped()
         from bob_tools.models import review_provider
 
         review_provider(role)
@@ -279,6 +283,7 @@ def generate(root, job, request, invoke=None):
     from .revision_calls import RevisionSession
 
     session = RevisionSession(stage, invoke=guarded_call)
+    session.correction = request.get("correction")
     doc, evidence = files_for(summary["kind"])
     if doc == DESIGN:
         record = software_design.ensure_design(stage, inputs, refresh=True, session=session)
@@ -294,6 +299,7 @@ def generate(root, job, request, invoke=None):
         receipt["actors"] = summary["roles"]
         atomic_write_json(stage / RECEIPT, receipt)
         feedback = receipt["review"]["feedback"]
+    stopped()
     before = job / "original"
     before.mkdir(mode=0o700)
     for name in (doc, evidence):
@@ -386,7 +392,61 @@ def recover_swap(root, name, key, expected, proposed):
         old.unlink()
 
 
-def apply(root, job, result, confirm):
+def _rollback(root, fd, job, result):
+    """Undo only an installation we can still identify. Preserve later saves."""
+    summary = result["summary"]
+    notes = []
+    for name in reversed(files_for(summary["kind"])):
+        original = summary["files"][name]
+        key = result.get("swaps", {}).get(name)
+        if not key:
+            continue
+        if not re.fullmatch("[0-9a-f]{32}", key):
+            raise ValueError("Invalid recovery key")
+        target = root / name
+        if target.parent.is_symlink():
+            raise ValueError("Restore the project directory before recovery.")
+        # A previous rollback may itself have stopped after capturing the file.
+        undo = result.setdefault("undo", {}).setdefault(name, uuid4().hex)
+        atomic_write_json(job / "result.json", result)
+        try:
+            recover_swap(root, name, undo, result["proposed"][name], original)
+            recover_swap(root, name, key, original, result["proposed"][name])
+            current = sha(read(fd, name))
+        except ValueError as exc:
+            notes.append(f"{name}: {exc}")
+            continue
+        if current == original:
+            continue
+        if current != result["proposed"][name]:
+            notes.append(f"{name}: preserved intervening edit")
+            continue
+        if original == "absent":
+            held = target.with_name(".review-old-" + undo)
+            target.rename(held)
+            if held.is_symlink() or sha(held.read_bytes()) != current:
+                try:
+                    os.link(held, target, follow_symlinks=False)
+                except OSError:
+                    notes.append("Concurrent save retained at " + str(held))
+                    continue
+                notes.append(name + ": preserved intervening edit")
+            else:
+                notes.append(name + ": removed new review file")
+            held.unlink()
+        else:
+            data = (job / "original" / name).read_bytes()
+            if sha(data) != original:
+                raise ValueError("Original changed. Inspect private review evidence.")
+            replace_exact(root, name, current, data, attempt=undo)
+            notes.append(name + ": restored original")
+    result.update(state="abandoned", feedback="Review abandoned. " + " ".join(notes))
+    result.pop("error", None)
+    atomic_write_json(job / "result.json", result)
+    return {"state": "abandoned", "feedback": result["feedback"]}
+
+
+def apply(root, job, result, confirm, *, abandon=False):
     summary = result["summary"]
     proposed = result["proposed"]
     if confirm != digest([summary, proposed]) or result["state"] not in ("ready", "applying"):
@@ -400,6 +460,10 @@ def apply(root, job, result, confirm):
         completion.require_reconciled(root)
         fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
         try:
+            if abandon:
+                if result["state"] != "applying":
+                    raise ValueError("Refresh the interrupted review first.")
+                return _rollback(root, fd, job, result)
             if result["state"] == "applying":
                 for name, key in result.get("swaps", {}).items():
                     if name not in files_for(summary["kind"]) or not re.fullmatch(
@@ -465,10 +529,22 @@ def command(request):
                 request["kind"],
                 request.get("objective", ""),
                 request.get("selected"),
+                request.get("correction"),
             )[0]
     job = Path(request["job"])
     if action == "apply":
-        return apply(root, job, json.loads((job / "result.json").read_text()), request["confirm"])
+        result = json.loads((job / "result.json").read_text())
+        try:
+            return apply(
+                root, job, result, request["confirm"], abandon=request.get("abandon") is True
+            )
+        except Exception as exc:
+            if result.get("state") == "applying":
+                result["error"] = (
+                    str(exc)[:350] if isinstance(exc, ValueError) else type(exc).__name__
+                )
+                atomic_write_json(job / "result.json", result)
+            raise
     if action != "generate":
         raise ValueError("Unknown review action")
     with project_owner(root), completion.project_owner(root):
@@ -478,7 +554,7 @@ def command(request):
         return {"state": "ready"}
 
 
-if __name__ == "__main__":
+def worker():
     request = json.load(sys.stdin)
     try:
         with contextlib.redirect_stdout(sys.stderr):
@@ -492,3 +568,7 @@ if __name__ == "__main__":
         if request.get("action") == "generate":
             atomic_write_json(Path(request["job"]) / "result.json", dict(state="failed", **result))
     print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    worker()

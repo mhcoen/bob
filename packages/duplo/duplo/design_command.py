@@ -12,7 +12,7 @@ from duplo.software_design import SoftwareDesignError, design_inputs, ensure_des
 from duplo.spec_reader import format_spec_for_prompt, read_spec, validate_for_run
 
 
-def prepare_inputs(root: Path):
+def prepare_inputs(root: Path, *, reuse_supplements=True):
     spec = read_spec(target_dir=root)
     if spec is None:
         raise SoftwareDesignError("Create SPEC.md with named Scope include entries first.")
@@ -38,13 +38,28 @@ def prepare_inputs(root: Path):
     )
     text = format_spec_for_prompt(spec)
     inputs = design_inputs(root, text, features, preferences)
+    if reuse_supplements:
+        from .software_design import _read_state
+
+        attempts = _read_state(root)["attempts"]
+        if attempts and attempts[-1]["accepted"]:
+            saved = attempts[-1]["inputs"]
+            # Only reconstruct the exact accepted context. Never send an old
+            # snapshot as part of a review of changed project inputs.
+            extras = "Existing design for consideration"
+            base = {k: v for k, v in saved.items() if k != "desktop_snapshots"}
+            base["reference_text"] = {
+                k: v for k, v in saved.get("reference_text", {}).items() if k != extras
+            }
+            if base == inputs:
+                inputs = saved
     return spec, inputs
 
 
 def run_design(args: argparse.Namespace) -> None:
     root = Path.cwd()
     with project_owner(root):
-        spec, inputs = prepare_inputs(root)
+        spec, inputs = prepare_inputs(root, reuse_supplements=not args.refresh)
         from duplo.bounded_review import ReviewSession
 
         session = ReviewSession(root, reset=getattr(args, "new_review_budget", False))

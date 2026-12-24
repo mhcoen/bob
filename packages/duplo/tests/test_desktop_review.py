@@ -95,3 +95,46 @@ def test_recover_interrupted_install_without_call(tmp_path, monkeypatch):
     dr.apply(root, job, result, result["confirm"])
     assert design.read_bytes() == (job / "candidate" / dr.DESIGN).read_bytes()
     assert (job / "original" / dr.DESIGN).read_text() == "My original"
+
+
+def test_abandon_partial_apply_preserves_external_save(tmp_path, monkeypatch):
+    root = prepare(tmp_path, monkeypatch)
+    design = root / dr.DESIGN
+    design.write_text("Hand written")
+    job, result = stage(tmp_path, root, "design")
+    real = dr.replace_exact
+
+    def fail(root, name, *args, **kwargs):
+        if name == dr.STATE:
+            raise ValueError("stop between writes")
+        return real(root, name, *args, **kwargs)
+
+    monkeypatch.setattr(dr, "replace_exact", fail)
+    with pytest.raises(ValueError, match="stop between"):
+        dr.apply(root, job, result, result["confirm"])
+    (root / "SPEC.md").write_text(SPEC + "edit")
+    (root / dr.STATE).write_text("Intervening save")
+    with pytest.raises(ValueError, match="changed"):
+        dr.apply(root, job, result, result["confirm"])
+    dr.apply(root, job, result, result["confirm"], abandon=True)
+    assert result["state"] == "abandoned"
+    assert design.read_text() == "Hand written"
+    assert (root / dr.STATE).read_text() == "Intervening save"
+
+
+def test_cli_reconstructs_accepted_snapshots(tmp_path, monkeypatch):
+    root = prepare(tmp_path, monkeypatch)
+    (root / dr.DESIGN).write_text("Existing idea")
+    selected = [dict(name="notes", text="local context", version="id")]
+    job = tmp_path / "job"
+    job.mkdir()
+    request = dr.capture(root, job / "preview", "design", selected=selected)[0]
+    result = dr.generate(
+        root, job, dict(request, selected=selected), invoke=dr.bounded_review._invoke
+    )
+    dr.apply(root, job, result, result["confirm"])
+    inputs = dr.prepare_inputs(root)[1]
+    assert inputs["desktop_snapshots"] == selected
+    assert dr.software_design.require_design(root, inputs)["accepted"]
+    (root / "SPEC.md").write_text(SPEC + " change")
+    assert "desktop_snapshots" not in dr.prepare_inputs(root)[1]

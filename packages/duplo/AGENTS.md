@@ -15,7 +15,8 @@ detects new files and appends tasks for anything missing.
 
 - `desktop_review.py` previews formal review inputs, stages design, plan and
   revision candidates in a private directory and applies a confirmed diff under
-  both owners. It shares `design_command.prepare_inputs` with the CLI.
+  both owners. Interrupted installs can be resumed or abandoned without a model call.
+  It shares `design_command.prepare_inputs` with the CLI, including digest-checked supplements.
 
 Crash handlers are installed by the CLI main entry only. Library imports leave host handlers alone.
 

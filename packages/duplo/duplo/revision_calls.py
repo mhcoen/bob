@@ -14,6 +14,11 @@ class RevisionSession(ReviewSession):
     def call(self, stage, role, instructions, context):
         import json
 
+        if getattr(self, "correction", None):
+            context = {**context, "previous_attempt": self.correction}
+            instructions += (
+                " Consider the earlier proposal and address its outstanding objections."
+            )
         prompt = instructions + "\n\n" + json.dumps(context, ensure_ascii=False)
         size = len((prompt + "\n").encode())
         calls = self.current["calls"]
