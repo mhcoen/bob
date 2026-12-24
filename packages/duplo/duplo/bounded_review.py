@@ -345,9 +345,25 @@ def focused_candidate(design, patch, ledger):
     return result
 
 
+PATCH_INSTRUCTIONS = (
+    "Correct the adjudicated findings and dependent contracts. Return only a JSON patch "
+    "with base_digest, replace (mapping of changed top-level sections except decisions), "
+    "and decisions (complete changed or new decision objects). Omit unchanged sections "
+    "and decisions. Preserve existing decision IDs. Decisions cannot be deleted. "
+    "Keep coverage references valid. Return the patch within 30000 characters."
+)
+
+
+def author_instructions():
+    from duplo.software_design import ASSETS
+
+    return (ASSETS / "templates/software_design_author.md").read_text().split(
+        "Review inputs and proposal schema:"
+    )[0] + "\nReturn the design within 50000 characters."
+
+
 def review_design(root, inputs, config, prior, session, checkpoint):
     from duplo.software_design import (
-        ASSETS,
         SoftwareDesignError,
         _digest,
         _schema,
@@ -364,16 +380,12 @@ def review_design(root, inputs, config, prior, session, checkpoint):
                 design, requirements, allow_blocking=True, allow_incomplete_coverage=True
             )
     if design is None:
-        instructions = (
-            (ASSETS / "templates/software_design_author.md")
-            .read_text()
-            .split("Review inputs and proposal schema:")[0]
-        )
+        instructions = author_instructions()
         design = parse_object(
             session.call(
                 "design-author",
                 config.roles["author"],
-                instructions + "\nReturn the design within 50000 characters.",
+                instructions,
                 {"inputs": inputs, "schema": _schema("software_design.json")},
             )
         )
@@ -440,11 +452,7 @@ def review_design(root, inputs, config, prior, session, checkpoint):
             session.call(
                 "design-patch",
                 config.roles["author"],
-                "Correct the adjudicated findings and dependent contracts. Return only a JSON patch "
-                "with base_digest, replace (mapping of changed top-level sections except decisions), "
-                "and decisions (complete changed or new decision objects). Omit unchanged sections "
-                "and decisions. Preserve existing decision IDs. Decisions cannot be deleted. "
-                "Keep coverage references valid. Return the patch within 30000 characters.",
+                PATCH_INSTRUCTIONS,
                 {
                     "inputs": inputs,
                     "candidate": focused_candidate(design, None, ledger),

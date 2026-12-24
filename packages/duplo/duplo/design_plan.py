@@ -23,6 +23,39 @@ from duplo.software_design import (
     require_design,
 )
 
+AUTHOR_INSTRUCTIONS = (
+    "Write the complete implementation phase sequence for the accepted design. "
+    "Return only a Markdown plan with ## Phase phase_001: Title headers, numbered "
+    "sequentially, and unchecked tasks. Use 5-15 top-level tasks per phase. "
+    "Put prerequisites before their consumers. Preserve interfaces and recovery "
+    "contracts. Include integration work and failure-path verification with explicit "
+    'expected outcomes. Use [feat: "Requirement name"] annotations for feature '
+    "tasks and [accept: command-exit: COMMAND] for executable acceptance checks. "
+    "Reserve [USER] for checks requiring human participation or an explicit "
+    "product decision. Document and test-expectation reviews are ordinary model "
+    "tasks unless the accepted criteria explicitly require a human reviewer. "
+    "Name the review inputs, report path and conditions for escalating unresolved "
+    "disagreements. Do not ask the user to reapprove an accepted design during "
+    "implementation. Describe a complete "
+    "plan without implementing it. Supplied criteria also apply to each phase. "
+    "Return the plan within 50000 characters. " + MILESTONE_INSTRUCTIONS
+)
+
+
+REVIEW_INSTRUCTIONS = (
+    "Review the complete plan against the accepted design and specification. "
+    "Check requirement coverage, prerequisite ordering, cross-phase interfaces, "
+    "verification outcomes, and scope. Check that the first milestone demonstrates an "
+    "assembled executable path, subsequent milestones extend it, and simulations "
+    "are replaced when implementations become available. Compilation alone is "
+    "insufficient. Assess whether test expectations describe "
+    "the intended behavior. Also assess the configured criteria. Return only JSON "
+    "with decision (accept or reject), checks (every supplied check ID mapped to "
+    "a boolean), and feedback (a nonempty string explaining findings). "
+    "Accept only when all required checks pass. Return within 12000 characters."
+)
+
+
 GENERATION_CHECKS = {
     "requirements": True,
     "dependencies": True,
@@ -133,21 +166,7 @@ def generate_design_plan(root, inputs, record, spec, session):
         text = session.call(
             "plan-author",
             author,
-            "Write the complete implementation phase sequence for the accepted design. "
-            "Return only a Markdown plan with ## Phase phase_001: Title headers, numbered "
-            "sequentially, and unchecked tasks. Use 5-15 top-level tasks per phase. "
-            "Put prerequisites before their consumers. Preserve interfaces and recovery "
-            "contracts. Include integration work and failure-path verification with explicit "
-            'expected outcomes. Use [feat: "Requirement name"] annotations for feature '
-            "tasks and [accept: command-exit: COMMAND] for executable acceptance checks. "
-            "Reserve [USER] for checks requiring human participation or an explicit "
-            "product decision. Document and test-expectation reviews are ordinary model "
-            "tasks unless the accepted criteria explicitly require a human reviewer. "
-            "Name the review inputs, report path and conditions for escalating unresolved "
-            "disagreements. Do not ask the user to reapprove an accepted design during "
-            "implementation. Describe a complete "
-            "plan without implementing it. Supplied criteria also apply to each phase. "
-            "Return the plan within 50000 characters. " + MILESTONE_INSTRUCTIONS,
+            AUTHOR_INSTRUCTIONS,
             {"inputs": inputs, "design": record["design"], "criteria": criteria},
         )
         plan = _candidate(text, record, spec)
@@ -184,16 +203,7 @@ def generate_design_plan(root, inputs, record, spec, session):
             session.call(
                 "plan-review",
                 reviewer,
-                "Review the complete plan against the accepted design and specification. "
-                "Check requirement coverage, prerequisite ordering, cross-phase interfaces, "
-                "verification outcomes, and scope. Check that the first milestone demonstrates an "
-                "assembled executable path, subsequent milestones extend it, and simulations "
-                "are replaced when implementations become available. Compilation alone is "
-                "insufficient. Assess whether test expectations describe "
-                "the intended behavior. Also assess the configured criteria. Return only JSON "
-                "with decision (accept or reject), checks (every supplied check ID mapped to "
-                "a boolean), and feedback (a nonempty string explaining findings). "
-                "Accept only when all required checks pass. Return within 12000 characters.",
+                REVIEW_INSTRUCTIONS,
                 {
                     "inputs": inputs,
                     "design": record["design"],

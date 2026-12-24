@@ -11,6 +11,16 @@ from test_software_design import install, sample_design, verdict
 
 
 def test_existing_cli_order(monkeypatch):
+    import hashlib
+    import dataclasses
+    from datetime import datetime
+
+    class Fixed(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 24, tzinfo=tz)
+
+    monkeypatch.setattr(fetcher, "datetime", Fixed)
     base = "https://example.org"
     paths = ["/docs/a", "/docs/b", "/plain", "/docs/expressions"]
     requested = []
@@ -20,6 +30,7 @@ def test_existing_cli_order(monkeypatch):
         requested.append(path)
         links = paths if path == "/" else ["/docs/c", "/"] if path == "/docs/b" else []
         html = f"<p>Text {path}</p>" + "".join(f'<a href="{x}">{x}</a>' for x in links)
+        html += f"<h2>Features</h2><table><tr><th>Feature</th><th>Description</th></tr><tr><td>{path}</td><td>Sample</td></tr></table><pre>$ run {path}\nok</pre>"
         return httpx.Response(
             200,
             text=html,
@@ -34,7 +45,13 @@ def test_existing_cli_order(monkeypatch):
     assert text == "\n\n".join(
         f"=== {base + x} ===\n{fetcher.extract_text(raw[base + x.rstrip('/')])}" for x in requested
     )
-    assert not examples and not structures.feature_tables
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            [text, examples, structures, records, raw], default=dataclasses.asdict, sort_keys=True
+        ).encode()
+    ).hexdigest()
+    assert len(examples) == len(structures.feature_tables) == 5
+    assert fingerprint == "e72da407833102c26327178239dbd5266feb5e20c6e91b0215a67050fb1e6b5a"
 
 
 @pytest.mark.parametrize("change", ["text", "site", "spec", "remove"])
@@ -139,6 +156,8 @@ def test_format_binding_and_legacy_history():
     legacy = dict(schema_version=1, design_digest="D")
     assert plan_binding(legacy, a, [a])
     assert not plan_binding(legacy, b, [a, b])
+    assert not plan_binding(dict(legacy, design_input_digest="B"), b, [a, b])
+    assert not plan_binding(legacy, a, [])
     assert not plan_binding(legacy, dict(a, inputs={"desktop_snapshots": [{"site": {}}]}), [a])
     assert not plan_binding(dict(legacy, schema_version=2), a, [a])
     assert not plan_binding(dict(legacy, schema_version=2, design_input_digest="B"), a, [a])

@@ -208,16 +208,21 @@ def plan_binding(plan, record, history):
         return False
     if plan.get("design_digest") != record["design_digest"]:
         return False
-    if version == 2 or "design_input_digest" in plan:
-        return plan.get("design_input_digest") == record["input_digest"]
+    if version == 2:
+        return (
+            bool(record.get("input_digest"))
+            and plan.get("design_input_digest") == record["input_digest"]
+        )
+    if "design_input_digest" in plan and plan["design_input_digest"] != record["input_digest"]:
+        return False
     # Format 1 cannot disambiguate two approvals of the same design.
     if any("site" in x for x in record["inputs"].get("desktop_snapshots", [])):
         return False
-    return all(
-        a.get("input_digest") == record["input_digest"]
+    return {
+        a.get("input_digest")
         for a in history
         if a.get("accepted") and a.get("design_digest") == record["design_digest"]
-    )
+    } == {record["input_digest"]}
 
 
 def plan_procedure(receipt, criteria):

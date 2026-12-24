@@ -41,6 +41,14 @@ def files_for(kind):
     return (DESIGN, STATE) if kind == "design" else (PLAN, RECEIPT)
 
 
+EXISTING_REVIEW = (
+    "Review the complete proposed plan against the design, original and objective. "
+    "Reject missing requirements, changed past work, unsafe dependencies or inadequate "
+    "checks. Return only JSON with decision accept or reject, checks mapping every "
+    "listed check to a boolean, and feedback explaining gaps and affected task IDs."
+)
+
+
 def preflight(inputs, previous, original, kind, limits, correction, objective, criteria):
     """Estimate a full correction cycle before reserving any model calls."""
     from .site_contract import validate_excerpt
@@ -61,42 +69,109 @@ def preflight(inputs, previous, original, kind, limits, correction, objective, c
         or sum(len(x["text"].encode()) for x in selected) > 120000
     ):
         raise ValueError("Select fewer reference snapshots.")
-    base = size(inputs)
-    prior = next(
-        (row for row in reversed(previous) if row.get("proposal") or row.get("design")), None
-    )
+    from .revision_calls import correction_prompt
+
+    uses = []
+
+    def stage(name, instructions, context, reserve=0):
+        prompt = instructions + "\n\n" + json.dumps(context, ensure_ascii=False)
+        if correction and not uses:
+            prompt, _ = correction_prompt(prompt, correction, 32768)
+        uses.append((name, len((prompt + "\n").encode()) + reserve))
+
     if kind == "design":
-        schema = size(software_design._schema("software_design.json"))
-        verdict = size(software_design._schema("software_design_verdict.json"))
-        candidate = max(48000, size(prior.get("proposal") or prior.get("design")) if prior else 0)
-        findings = max(12000, size(prior.get("findings", [])) if prior else 0)
-        review = candidate + findings + len(bounded_review.REVIEW.encode())
-        judge = candidate + 2 * findings + verdict + len(bounded_review.JUDGE.encode())
-        stages = [] if prior else [("author", schema + 8000)]
-        stages.extend(
-            [
-                ("review", review),
-                ("judge", judge),
-                ("patch", schema + candidate + findings + 4000),
-                ("second review", review + 30000),
-                ("second judge", judge + 30000),
-            ]
+        prior = next(
+            (row for row in reversed(previous) if row.get("proposal") or row.get("design")), None
         )
+        schema = software_design._schema("software_design.json")
+        verdict = software_design._schema("software_design_verdict.json")
+        if not prior:
+            stage(
+                "author", bounded_review.author_instructions(), dict(inputs=inputs, schema=schema)
+            )
+        previous_evidence = prior or {}
+        candidate = previous_evidence.get("proposal") or previous_evidence.get("design", {})
+        if isinstance(candidate, str):
+            candidate = bounded_review.parse_object(candidate)
+        ledger = previous_evidence.get("findings", [])
+        # Charge existing material at its encoded size. Reserve the differences
+        # for the candidate, new findings and one round of patch growth.
+        growth = max(0, 50000 - size(candidate))
+        findings = max(12000, size(ledger))
+        context = dict(inputs=inputs, candidate=candidate, earlier_dispositions=ledger)
+        review = dict(context)
+        if prior and not ledger and not prior.get("accepted"):
+            review.update(
+                previous_objections=dict(
+                    review=prior.get("review", ""), verdict=prior.get("verdict", {})
+                )
+            )
+        judge = dict(context, findings=[], verdict_schema=verdict)
+        stage("review", bounded_review.REVIEW, review, growth)
+        stage("judge", bounded_review.JUDGE, judge, growth + findings)
+        stage(
+            "patch",
+            bounded_review.PATCH_INSTRUCTIONS,
+            dict(
+                inputs=inputs,
+                candidate=candidate,
+                base_digest="0" * 64,
+                findings=ledger,
+                schema=schema,
+            ),
+            growth + 12000,
+        )
+        stage(
+            "second review", bounded_review.REVIEW, dict(context, patch={}), growth + 12000 + 30000
+        )
+        stage("second judge", bounded_review.JUDGE, judge, growth + 2 * findings + 30000)
         software_design.check_state_size(
-            dict(schema_version=1, attempts=[*previous, dict(inputs=inputs)]),
+            dict(
+                schema_version=1,
+                attempts=[
+                    *previous,
+                    dict(
+                        inputs=inputs,
+                        design=candidate,
+                        proposal=json.dumps(candidate),
+                        findings=ledger,
+                    ),
+                ],
+            ),
             65536 + 6 * limits.max_output_bytes,
         )
+    elif original:
+        before, mapping = normalize_existing(original)
+        context = dict(
+            original_plan=render_plan(before),
+            base_sha256=plan_hash(before),
+            specification=inputs,
+            design=previous[-1]["design"],
+            objective=objective,
+            criteria=criteria,
+        )
+        if kind == "revise":
+            stage("plan author", EDIT_INSTRUCTIONS, context)
+        checks = dict.fromkeys(PLAN_CHECKS, True)
+        checks.update({c["id"]: c.get("required", True) for c in criteria})
+        context.update(
+            normalization=mapping,
+            unmatched_requirements=unmatched(before, previous[-1]),
+            checks=checks,
+            candidate=render_plan(before),
+        )
+        stage("plan review", EXISTING_REVIEW, context, 50000 if kind == "revise" else 12000)
     else:
-        context = size(previous[-1]["design"]) + size(criteria) + size(objective) + 12000
-        plan_size = size(original.decode()) if original else 0
-        stages = []
-        if kind == "revise" or not original:
-            stages.append(("plan author", context + plan_size))
-        stages.append(("plan review", context + plan_size + max(50000, plan_size)))
-    uses = [
-        (name, base + overhead + 1024 + (32768 if correction and index == 0 else 0))
-        for index, (name, overhead) in enumerate(stages)
-    ]
+        context = dict(inputs=inputs, design=previous[-1]["design"], criteria=criteria)
+        stage("plan author", design_plan.AUTHOR_INSTRUCTIONS, context)
+        checks = dict(design_plan.GENERATION_CHECKS)
+        checks.update({c["id"]: c.get("required", True) for c in criteria})
+        stage(
+            "plan review",
+            design_plan.REVIEW_INSTRUCTIONS,
+            dict(context, checks=checks, plan=""),
+            62000,
+        )
     if len(uses) > limits.max_calls:
         raise ValueError("Review call limit is too small for a complete review cycle.")
     total = sum(n for _, n in uses)
@@ -365,10 +440,7 @@ def existing_plan(stage, original, session, record, summary, spec):
         session.call(
             "plan-review",
             reviewer,
-            "Review the complete proposed plan against the design, original and objective. "
-            "Reject missing requirements, changed past work, unsafe dependencies or inadequate "
-            "checks. Return only JSON with decision accept or reject, checks mapping every "
-            "listed check to a boolean, and feedback explaining gaps and affected task IDs.",
+            EXISTING_REVIEW,
             dict(**context, candidate=text, checks=required),
         )
     )
