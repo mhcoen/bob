@@ -41,6 +41,76 @@ def files_for(kind):
     return (DESIGN, STATE) if kind == "design" else (PLAN, RECEIPT)
 
 
+def preflight(inputs, previous, original, kind, limits, correction, objective, criteria):
+    """Estimate a full correction cycle before reserving any model calls."""
+    from .site_contract import validate_excerpt
+
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False).encode())
+
+    selected = inputs.get("desktop_snapshots", [])
+    labels = set()
+    for item in selected:
+        if "site" in item:
+            validate_excerpt(item)
+            if item["name"] in labels:
+                raise ValueError("Duplicate website passage.")
+            labels.add(item["name"])
+    if (
+        len(json.dumps(selected).encode()) > 120000
+        or sum(len(x["text"].encode()) for x in selected) > 120000
+    ):
+        raise ValueError("Select fewer reference snapshots.")
+    base = size(inputs)
+    prior = next(
+        (row for row in reversed(previous) if row.get("proposal") or row.get("design")), None
+    )
+    if kind == "design":
+        schema = size(software_design._schema("software_design.json"))
+        verdict = size(software_design._schema("software_design_verdict.json"))
+        candidate = max(48000, size(prior.get("proposal") or prior.get("design")) if prior else 0)
+        findings = max(12000, size(prior.get("findings", [])) if prior else 0)
+        review = candidate + findings + len(bounded_review.REVIEW.encode())
+        judge = candidate + 2 * findings + verdict + len(bounded_review.JUDGE.encode())
+        stages = [] if prior else [("author", schema + 8000)]
+        stages.extend(
+            [
+                ("review", review),
+                ("judge", judge),
+                ("patch", schema + candidate + findings + 4000),
+                ("second review", review + 30000),
+                ("second judge", judge + 30000),
+            ]
+        )
+        software_design.check_state_size(
+            dict(schema_version=1, attempts=[*previous, dict(inputs=inputs)]),
+            65536 + 6 * limits.max_output_bytes,
+        )
+    else:
+        context = size(previous[-1]["design"]) + size(criteria) + size(objective) + 12000
+        plan_size = size(original.decode()) if original else 0
+        stages = []
+        if kind == "revise" or not original:
+            stages.append(("plan author", context + plan_size))
+        stages.append(("plan review", context + plan_size + max(50000, plan_size)))
+    uses = [
+        (name, base + overhead + 1024 + (32768 if correction and index == 0 else 0))
+        for index, (name, overhead) in enumerate(stages)
+    ]
+    if len(uses) > limits.max_calls:
+        raise ValueError("Review call limit is too small for a complete review cycle.")
+    total = sum(n for _, n in uses)
+    remaining, stage = min(
+        [(limits.max_prompt_bytes - n, name) for name, n in uses]
+        + [((limits.max_total_prompt_bytes - total) // len(uses), "total prompt budget")]
+    )
+    if remaining < 0:
+        raise ValueError(
+            f"Estimated {stage} exceeds the review allowance. Reduce inputs by at least {-remaining} bytes."
+        )
+    return dict(bytes=total, stages=uses, remaining=remaining, limiting=stage)
+
+
 def capture(root, stage, kind, objective="", selected=None, correction=None, provider=None):
     """Run spec parsing only against copied inputs. Preview never deploys a workflow."""
     if (
@@ -194,6 +264,9 @@ def capture(root, stage, kind, objective="", selected=None, correction=None, pro
         if original:
             before, rows = normalize_existing(original)
             summary["mapping"] = dict(tasks=rows, unmatched=unmatched(before, previous[-1]))
+    summary["estimate"] = preflight(
+        inputs, previous, original, kind, limits, correction, objective, summary.get("criteria")
+    )
     summary["globalConfig"] = sha(
         (Path.home() / ".orchestra/config.json").read_bytes()
         if (Path.home() / ".orchestra/config.json").is_file()
@@ -388,6 +461,7 @@ def generate(root, job, request, invoke=None):
             record["actors"]["reviewer"] = dict(
                 adapter=provider, model=summary["roles"]["reviewer"]
             )
+        software_design.check_state_size(state)
         atomic_write_json(stage / STATE, state)
         (stage / DESIGN).write_text(software_design.render_design(record))
         feedback = record["verdict"]["feedback"]
@@ -403,6 +477,8 @@ def generate(root, job, request, invoke=None):
         atomic_write_json(stage / RECEIPT, receipt)
         feedback = receipt["review"]["feedback"]
     stopped()
+    if any((stage / name).stat().st_size > 8 << 20 for name in (doc, evidence)):
+        raise ValueError("Reviewed material exceeds the offline reader limit.")
     before = job / "original"
     before.mkdir(mode=0o700)
     for name in (doc, evidence):
@@ -569,6 +645,10 @@ def apply(root, job, result, confirm, *, abandon=False):
         root.stat().st_ino,
     ]:
         raise ValueError("Project folder changed.")
+    if not abandon and any(
+        (job / "candidate" / name).stat().st_size > 8 << 20 for name in files_for(summary["kind"])
+    ):
+        raise ValueError("Reviewed material exceeds the offline reader limit.")
     with project_owner(root), completion.project_owner(root):
         completion.require_reconciled(root)
         fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)

@@ -99,7 +99,22 @@ def test_unchanged_design_requires_new_plan(tmp_path, monkeypatch, change):
     assert check()["state"] == "current"
     selected = [dict(name="notes", text="second", version="v2")]
     if change == "site":
-        selected[0]["site"] = {"url": "https://example.org"}
+        from duplo.site_contract import digest
+
+        selected[0].update(
+            version="a" * 32,
+            site=dict(
+                url="https://example.org/",
+                role="docs",
+                heading="Example",
+                source="b" * 32,
+                page=0,
+                start=0,
+                end=6,
+                extractor=1,
+                digest=digest("second"),
+            ),
+        )
     if change == "spec":
         with (root / "SPEC.md").open("a") as stream:
             stream.write("\n## Notes\nAdditional explanation.\n")
@@ -147,3 +162,32 @@ def test_cli_refresh_preserves_snapshots(tmp_path, monkeypatch):
     install(monkeypatch, [sample_design()], [verdict()])
     run_design(SimpleNamespace(refresh=True, plan=False, discard_snapshots=True))
     assert not dr.prepare_inputs(root)[1].get("desktop_snapshots")
+
+
+def test_estimated_budget_edges():
+    from dataclasses import replace
+
+    cfg = dr.bounded_review.ReviewLimits()
+
+    def estimate(limits, text):
+        return dr.preflight(
+            dict(desktop_snapshots=[dict(name="a", text=text)]),
+            [],
+            None,
+            "design",
+            limits,
+            None,
+            "",
+            None,
+        )
+
+    size = estimate(cfg, "x")["bytes"]
+    exact = replace(cfg, max_total_prompt_bytes=size + 6)
+    assert len(estimate(exact, "x")["stages"]) == 6
+    assert estimate(exact, "xx")["remaining"] == 0
+    with pytest.raises(ValueError, match="total prompt budget"):
+        estimate(exact, "xxx")
+    with pytest.raises(ValueError, match="total prompt budget"):
+        estimate(exact, "éé")
+    with pytest.raises(dr.software_design.SoftwareDesignError, match="8 MiB"):
+        dr.preflight({}, [dict(notes="a" * (8 << 20))], None, "design", cfg, None, "", None)

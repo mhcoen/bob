@@ -279,6 +279,15 @@ def require_design(root: Path, inputs: dict) -> dict:
     return dict(record)
 
 
+def check_state_size(state, reserve=0):
+    # Same serialization as atomic_write_json. Keep every checkpoint readable
+    # by the offline reader even if a model returns unusually large findings.
+    if len(json.dumps(state, indent=2, allow_nan=False).encode()) + 1 + reserve > 8 << 20:
+        raise SoftwareDesignError(
+            "Review history would exceed 8 MiB. Preserve existing evidence and reduce inputs."
+        )
+
+
 def check_supplements(root, inputs, discard=False):
     prior = next((a for a in reversed(_read_state(root)["attempts"]) if a["accepted"]), {})
     old = prior.get("inputs", {}).get("desktop_snapshots", [])
@@ -354,6 +363,7 @@ def ensure_design(
 
         def checkpoint(evidence):
             record.update(evidence)
+            check_state_size(state)
             atomic_write_json(root / STATE_FILE, state)
 
         checkpoint({})

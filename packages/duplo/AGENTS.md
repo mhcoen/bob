@@ -13,6 +13,7 @@ detects new files and appends tasks for anything missing.
 
 ### duplo/ (package)
 
+- `desktop_review.py` estimates stage and total bytes including correction reserves and checks history capacity before dispatch. software_design.py bounds serialized checkpoints.
 - `desktop_review.py` previews formal review inputs, stages design, plan and
   revision candidates in a private directory and applies a confirmed diff under
   both owners. Interrupted installs can be resumed or abandoned without a model call.
