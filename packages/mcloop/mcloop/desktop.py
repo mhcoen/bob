@@ -61,21 +61,25 @@ def status(folder: Path) -> dict:
     data = load(folder / "state")
     if not data:
         return {}
-    if data["state"] in ACTIVE:
-        try:
-            with (folder / "lease").open("rb") as stream:
+    # The worker writes its final state before process exit releases the lease.
+    # Keep actions such as Keep local unavailable until ownership actually ends.
+    lease = folder / "lease"
+    if data["state"] in ACTIVE or (data.get("ended") and lease.exists()):
+        with lease.open("rb") as stream:
+            try:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            pass
-        else:
-            data = load(folder / "state")
-            if data["state"] in ACTIVE:
-                data = dict(
-                    data,
-                    state="lost",
-                    question=None,
-                    detail="Worker exited unexpectedly. Inspect recovery before restarting.",
-                )
+            except BlockingIOError:
+                if data["state"] not in ACTIVE:
+                    data = dict(data, state="running", detail="Finishing the previous run.")
+            else:
+                data = load(folder / "state")
+                if data["state"] in ACTIVE:
+                    data = dict(
+                        data,
+                        state="lost",
+                        question=None,
+                        detail="Worker exited unexpectedly. Inspect recovery before restarting.",
+                    )
         data["interrupting"] = (folder / ("interrupt-" + data["id"])).is_file()
     if data.get("state") == "lost" and not data.get("ready") and data.get("version") == VERSION:
         failure = folder / ("startup-" + data["id"])
@@ -107,7 +111,12 @@ def status(folder: Path) -> dict:
 
 
 def control(folder: Path, packet: dict, current: dict) -> None:
-    if not current or current["id"] != packet.get("run") or current["state"] not in ACTIVE:
+    if (
+        not current
+        or current.get("ended")
+        or current["id"] != packet.get("run")
+        or current["state"] not in ACTIVE
+    ):
         raise ValueError("The run changed. Refresh McLoop.")
     if packet["op"] == "guide_run":
         note = instruction(packet.get("text", ""))

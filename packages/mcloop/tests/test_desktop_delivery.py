@@ -684,3 +684,17 @@ def test_tick_requires_exact_committed_next_task(history):
     assert not tick_task(root, before, one.replace(b"[ ]", b"[x]"))
     assert not tick_task(root, before, before.replace("[ ] T-000002", "[x] T-000002").encode())
     assert path.read_text() == before
+
+
+def test_publication_waits_for_worker_exit(tmp_path):
+    import fcntl
+
+    from mcloop import desktop
+
+    run = dict(id="f" * 32, state="publication", ended=123, delivery={"revision": "abc"})
+    with (tmp_path / "lease").open("a") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        desktop.store(tmp_path / "state", run)
+        assert desktop.status(tmp_path)["state"] in desktop.ACTIVE
+        assert desktop.load(tmp_path / "state") == run
+    assert desktop.status(tmp_path)["state"] == "publication"
