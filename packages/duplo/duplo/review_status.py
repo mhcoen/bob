@@ -200,14 +200,25 @@ def progress(fd, root, start, current, *, verified=None):
     cursor = sha(start.encode())
     for records in edges.values():
         records.sort(key=lambda row: row[1], reverse=True)
+    # A fail/retry cycle can revisit the same checklist multiple times.
+    # Require a unique chronological path through every visited fork.
+    forks = set()
+    previous_time = ""
     while edges.get(cursor):
         candidates = edges[cursor]
-        _, _, cursor, action, task, valid, path, file = candidates.pop()
-        if candidates and action != "fail":
+        origin, created, cursor, action, task, valid, path, file = candidates.pop()
+        if candidates:
+            forks.add(origin)
+            if action not in ("fail", "retry") or not created or created >= candidates[-1][1]:
+                return False, "Conflicting records after " + (last or "review")
+        if forks and (not created or created <= previous_time):
             return False, "Conflicting records after " + (last or "review")
         if not valid:
             return False, "Unverified transition after " + (last or "review")
+        previous_time = created
         last = task
+    if any(edges[node] for node in forks):
+        return False, "Unresolved competing progress after " + (last or "review")
     if cursor == sha(current.encode()):
         start = current
     elif last:

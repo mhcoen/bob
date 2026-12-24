@@ -109,3 +109,32 @@ def test_procedures_cannot_be_substituted():
         assert not policy.plan_procedure(dict(entry, policy=dict(rules, procedure="other")), [])
     old = CASES["accepted"]
     assert not policy.plan_procedure(dict(old["plan"], previous_plan="abc"), old["criteria"])
+
+
+def test_repeated_retry_history(tmp_path, monkeypatch):
+    import os
+    from duplo import review_status as reader
+    from mcloop.review_guard import decision
+
+    folder = tmp_path / ".mcloop/plan-progress"
+    folder.mkdir(parents=True)
+    baseline = current = CASES["accepted"]["plan"]["candidate"]
+    for n, action in enumerate(["fail", "retry"] * 5 + ["complete"]):
+        after = reader.advance(current, [dict(id="T-000001")], action)
+        data = decision(tmp_path, current, after, ["T-000001"], action, "checked")
+        data["created_at"] = f"2026-01-01T00:00:{n:02}+00:00"
+        path = folder / (data["id"] + ".json")
+        path.write_text(json.dumps(data))
+        if n == 5:
+            missing = path
+        current = after
+    fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        assert reader.progress(fd, tmp_path, baseline, current)[0]
+        with monkeypatch.context() as cache:
+            cache.setattr(reader, "advance", lambda *a: pytest.fail("replayed history"))
+            assert reader.progress(fd, tmp_path, baseline, current)[0]
+        missing.unlink()
+        assert not reader.progress(fd, tmp_path, baseline, current)[0]
+    finally:
+        os.close(fd)

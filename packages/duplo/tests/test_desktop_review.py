@@ -161,3 +161,21 @@ def test_per_review_consent(tmp_path, monkeypatch, provider):
     assert result["state"] == "ready"
     record = json.loads((job / "candidate" / dr.STATE).read_text())["attempts"][-1]
     assert record["actors"]["reviewer"]["adapter"] == provider
+
+
+def test_stop_prevents_next_call_and_publication(tmp_path, monkeypatch):
+    root = prepare(tmp_path, monkeypatch)
+    summary = dr.capture(root, tmp_path / "preview", "design")[0]
+    job = tmp_path / "private"
+    job.mkdir()
+    hits = []
+
+    def stop(work, role, prompt, timeout):
+        hits.append(role.adapter)
+        (job / "stop").touch()
+        return dr.bounded_review._invoke(work, role, prompt, timeout)
+
+    with pytest.raises(ValueError, match="stopped"):
+        dr.generate(root, job, summary, stop)
+    assert len(hits) == 1
+    assert not (root / dr.DESIGN).exists()
