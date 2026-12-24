@@ -295,7 +295,7 @@ def generate_revision(
             if prior:
                 staged = json.loads(receipt.read_text())
                 text = (receipt.parent / "PLAN.md").read_text()
-                rules = plan_policy("revision", criteria)
+                rules = plan_policy("revision", criteria, route="cli")
                 staged["duplo"] = dict(
                     previous=sha(prior),
                     design=sha((root / ".duplo/software-design.json").read_bytes()),

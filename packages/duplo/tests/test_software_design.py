@@ -388,7 +388,9 @@ def test_changed_review_policy_requires_a_new_review(tmp_path, monkeypatch, inpu
     install(monkeypatch, [sample_design()], [verdict()])
     sd.ensure_design(tmp_path, inputs)
     previous = (tmp_path / sd.DESIGN_FILE).read_bytes()
-    monkeypatch.setattr(sd, "_policy_digest", lambda: "changed-policy")
+    from duplo.review_policy import DESIGN_RULES
+
+    monkeypatch.setitem(DESIGN_RULES, "validation", 2)
     with pytest.raises(sd.SoftwareDesignError, match="policy changed"):
         sd.require_design(tmp_path, inputs)
     assert (tmp_path / sd.DESIGN_FILE).read_bytes() == previous

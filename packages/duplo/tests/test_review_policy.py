@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 import pytest
-from duplo import review_policy as policy, software_design as sd
+from duplo import review_policy as policy
 
 CASES = json.loads((Path(__file__).parent / "fixtures/review_v1.json").read_text())
 
@@ -11,8 +11,7 @@ CASES = json.loads((Path(__file__).parent / "fixtures/review_v1.json").read_text
 @pytest.mark.parametrize("name", CASES)
 def test_legacy_policies(name):
     case = CASES[name]
-    assert policy.DESIGN_V1 == sd._policy_digest()
-    assert policy.compatible(case["design"], "design", sd._policy_digest())
+    assert policy.design_compatible(case["design"])
     receipt = case["plan"]
     assert policy.compatible(receipt, "plan", policy.legacy_plan_digest(case["criteria"]))
     assert not policy.compatible(receipt, "plan", policy.legacy_plan_digest([]))
@@ -167,3 +166,31 @@ def test_local_design_only_and_missing_evidence(tmp_path, monkeypatch):
         assert not snapshot(tmp_path).get("standaloneAvailable")
     finally:
         os.close(fd)
+
+
+def test_design_policy_binds_actor_and_correction():
+    rules = policy.design_policy("moonshot", "a" * 64)
+    record = dict(
+        policy=rules,
+        policy_digest=rules["rules"],
+        correction="a" * 64,
+        actors=dict(reviewer=dict(adapter="moonshot")),
+    )
+    assert policy.design_compatible(record)
+    assert not policy.design_compatible(dict(record, correction=None))
+    assert not policy.design_compatible(
+        dict(record, actors=dict(reviewer=dict(adapter="codex_text")))
+    )
+    assert policy.plan_policy("revision", []) != policy.plan_policy("revision", [], route="cli")
+    for name in policy.PROCEDURES:
+        old = policy._v2_plan(name, [])
+        receipt = dict(policy=old, policy_digest=old["rules"])
+        if name != "generation":
+            receipt["previous_plan"] = "abc"
+        assert policy.plan_procedure(receipt, []) == name
+
+    rules = policy.plan_policy("revision", [], route="cli")
+    receipt = dict(previous_plan="abc", policy=rules, policy_digest=rules["rules"])
+    assert policy.plan_procedure(receipt, []) == "revision"
+    assert not policy.plan_procedure(dict(receipt, reviewer_provider="moonshot"), [])
+    assert not policy.plan_procedure(dict(receipt, policy=dict(rules, route="desktop")), [])

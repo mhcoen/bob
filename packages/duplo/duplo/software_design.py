@@ -17,8 +17,9 @@ from orchestra.config import OrchestraConfig, RoleBinding, WorkflowConfig, load_
 from duplo.review_policy import (
     digest as _digest,
     render_design,
-    policy,
-    compatible,
+    design_policy,
+    design_compatible,
+    review_context,
     SECTIONS as SECTIONS,
 )
 from duplo.extractor import Feature
@@ -38,22 +39,6 @@ class SoftwareDesignError(StateError):
 def _schema(name: str) -> dict:
     result: dict = json.loads((ASSETS / "schemas" / name).read_text())
     return result
-
-
-def _policy_digest() -> str:
-    assets = {
-        str(p.relative_to(ASSETS)): p.read_text()
-        for pattern in (
-            "software_design.orc",
-            "bounded_call.orc",
-            "templates/bounded_call.md",
-            "templates/software_design_*.md",
-            "schemas/software_design*.json",
-        )
-        for p in ASSETS.glob(pattern)
-    }
-    assets["bounded_review.py"] = (Path(__file__).parent / "bounded_review.py").read_text()
-    return _digest(assets)
 
 
 def validate_design(
@@ -276,7 +261,7 @@ def require_design(root: Path, inputs: dict) -> dict:
     if not state["attempts"] or not state["attempts"][-1]["accepted"]:
         raise SoftwareDesignError("No accepted software design. Run `duplo design` first.")
     record = state["attempts"][-1]
-    if not compatible(record, "design", _policy_digest()):
+    if not design_compatible(record):
         raise SoftwareDesignError(
             "Software-design review policy changed. Run `duplo design --refresh`."
         )
@@ -331,11 +316,13 @@ def ensure_design(root: Path, inputs: dict, *, refresh: bool = False, session=No
             (r for r in reversed(state["attempts"]) if r.get("proposal") or r.get("design")),
             None,
         )
+        policy = design_policy(**review_context(session))
         record = {
             "id": uuid4().hex,
             "accepted": False,
-            "policy_digest": _policy_digest(),
-            "policy": policy("design", _policy_digest()),
+            "policy_digest": policy["rules"],
+            "policy": policy,
+            "correction": policy["correction"],
             "inputs": inputs,
             "input_digest": _digest(inputs),
             "log_path": str(session.path.relative_to(root)),
@@ -348,6 +335,8 @@ def ensure_design(root: Path, inputs: dict, *, refresh: bool = False, session=No
                 for name, role in config.roles.items()
             },
         }
+        if reviewer := getattr(session, "reviewer", None):
+            record["actors"]["reviewer"] = dict(adapter=reviewer.adapter, model=reviewer.model)
         state["attempts"].append(record)
 
         def checkpoint(evidence):

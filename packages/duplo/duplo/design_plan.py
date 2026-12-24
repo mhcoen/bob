@@ -102,7 +102,7 @@ def generate_design_plan(root, inputs, record, spec, session):
         required[criterion["id"]] = criterion.get("required", True)
     from .review_policy import plan_policy, plan_procedure
 
-    policy = plan_policy("generation", criteria)
+    policy = plan_policy("generation", criteria, session=session)
     if receipt is not None:
         if (
             type(receipt.get("schema_version")) is not int
@@ -155,6 +155,8 @@ def generate_design_plan(root, inputs, record, spec, session):
             "design_digest": record["design_digest"],
             "policy_digest": policy["rules"],
             "policy": policy,
+            "correction": policy["correction"],
+            "reviewer_provider": policy["reviewer"],
             "candidate": render_plan(plan),
             "candidate_digest": _digest(render_plan(plan)),
             "accepted": False,

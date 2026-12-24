@@ -121,21 +121,102 @@ PROCEDURES = {"generation": 1, "adoption": 1, "revision": 1}
 VALIDATION_VERSION = 1
 
 
-def plan_policy(procedure, criteria):
+def _v2_plan(procedure, criteria):
     rules = dict(
         procedure=procedure,
-        revision=PROCEDURES[procedure],
-        validation=VALIDATION_VERSION,
+        revision=1,
+        validation=1,
         criteria=digest(criteria),
     )
     return dict(kind="plan", version=2, rules=digest(rules), **rules)
 
 
+# DESIGN_V1 above is the frozen digest of the released source and assets.
+# New receipt identities depend only on reviewed procedure versions and evidence.
+DESIGN_RULES = {"author": 1, "review": 1, "judge": 1, "patch": 1, "validation": 1}
+REVIEWERS = ("subscription", "deepseek", "moonshot")
+REVISION_ROUTES = {"desktop": 1, "cli": 1}
+
+
+def review_context(session):
+    role = getattr(session, "reviewer", None)
+    correction = getattr(session, "correction", None)
+    return dict(
+        reviewer=role.adapter if role else "subscription",
+        correction=digest(correction) if correction else None,
+    )
+
+
+def valid_context(record, proposed):
+    reviewer = proposed.get("reviewer")
+    correction = proposed.get("correction")
+    if reviewer not in REVIEWERS or correction != record.get("correction"):
+        return False
+    if correction is not None and (not isinstance(correction, str) or len(correction) != 64):
+        return False
+    if proposed["kind"] == "design":
+        adapter = record["actors"]["reviewer"]["adapter"]
+        if adapter in ("claude_code_text", "codex_text"):
+            return reviewer == "subscription"
+        return adapter in REVIEWERS[1:] and reviewer == adapter
+    return reviewer == (record.get("reviewer_provider") or "subscription")
+
+
+def design_policy(reviewer="subscription", correction=None):
+    rules = dict(
+        procedure="design", versions=dict(DESIGN_RULES), reviewer=reviewer, correction=correction
+    )
+    return dict(kind="design", version=2, rules=digest(rules), **rules)
+
+
+def design_compatible(record):
+    proposed = record.get("policy", {})
+    if proposed.get("version") == 2:
+        expected = design_policy(proposed.get("reviewer"), proposed.get("correction"))
+        return (
+            proposed == expected
+            and record.get("policy_digest") == expected["rules"]
+            and valid_context(record, proposed)
+        )
+    return compatible(record, "design", DESIGN_V1)
+
+
+def plan_policy(procedure, criteria, *, session=None, route="desktop"):
+    return _plan_policy(procedure, criteria, route, **review_context(session))
+
+
+def _plan_policy(procedure, criteria, route, reviewer, correction):
+    rules = dict(
+        procedure=procedure,
+        revision=PROCEDURES[procedure],
+        validation=VALIDATION_VERSION,
+        criteria=digest(criteria),
+        reviewer=reviewer,
+        correction=correction,
+    )
+    if procedure == "revision":
+        rules.update(route=route, routeVersion=REVISION_ROUTES[route])
+    return dict(kind="plan", version=3, rules=digest(rules), **rules)
+
+
 def plan_procedure(receipt, criteria):
     proposed = receipt.get("policy", {})
-    if proposed.get("version") == 2:
+    if proposed.get("version") in (2, 3):
         name = proposed.get("procedure")
-        if name not in PROCEDURES or proposed != plan_policy(name, criteria):
+        if name not in PROCEDURES:
+            return None
+        if proposed["version"] == 2:
+            expected = _v2_plan(name, criteria)
+        else:
+            route = proposed.get("route", "desktop")
+            if route not in REVISION_ROUTES:
+                return None
+            if proposed.get("kind") != "plan" or not valid_context(receipt, proposed):
+                return None
+            expected = _plan_policy(
+                name, criteria, route, proposed.get("reviewer"), proposed.get("correction")
+            )
+        if proposed != expected:
             return None
         if ("previous_plan" in receipt) != (name != "generation"):
             return None

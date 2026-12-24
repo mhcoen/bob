@@ -13,7 +13,7 @@ from pathlib import Path
 from bob_tools.planfile import complete_task, fail_task, parse_plan, render_plan, reset_task
 from bob_tools.planfile.model import PlanSyntaxError, PlanValidationError, PlanInconsistencyError
 from .plan_author_role import PLAN_AUTHOR_CRITERIA
-from .review_policy import DESIGN_V1, compatible, digest, plan_procedure, render_design
+from .review_policy import design_compatible, digest, plan_procedure, render_design
 
 DESIGN_CHECKS = "requirements architecture alternatives data_lifecycle failures maintainability verification unresolved_decisions".split()
 PLAN_CHECKS = (
@@ -306,7 +306,7 @@ def inspect(fd, root):
             record["verdict"], dict.fromkeys(DESIGN_CHECKS, True)
         ):
             raise ValueError
-        if not compatible(record, "design", DESIGN_V1):
+        if not design_compatible(record):
             return stale("Design policy")
         inputs = record["inputs"]
         if (
@@ -335,7 +335,7 @@ def inspect(fd, root):
         result.update(
             design=record["design_digest"],
             inputs=record["input_digest"],
-            designPolicy=1,
+            designPolicy=record.get("policy", {}).get("version", 1),
             verdict=record["verdict"]["decision"],
             findings=record["review"][:4000],
         )

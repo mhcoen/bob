@@ -274,7 +274,7 @@ def existing_plan(stage, original, session, record, summary, spec):
         raise ValueError("Plan sanity checks failed. Inspect the phase order and requirements.")
     missing = unmatched(candidate, record)
     procedure = "revision" if summary["kind"] == "revise" else "adoption"
-    rules = plan_policy(procedure, criteria)
+    rules = plan_policy(procedure, criteria, session=session)
     context.update(unmatched_requirements=missing, normalization=mapping)
     verdict = bounded_review.parse_object(
         session.call(
@@ -298,6 +298,8 @@ def existing_plan(stage, original, session, record, summary, spec):
             candidate_digest=digest(text),
             policy_digest=rules["rules"],
             policy=rules,
+            correction=rules["correction"],
+            reviewer_provider=summary.get("provider"),
             mapping=dict(tasks=mapping, unmatched=missing),
             review=verdict,
             accepted=True,
