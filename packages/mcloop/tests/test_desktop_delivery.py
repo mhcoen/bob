@@ -566,10 +566,24 @@ def test_publish_held_without_dispatch(reviewed, monkeypatch, advanced):
             candidate_digest=digest(path.read_text()),
         )
         receipt.write_text(json.dumps(evidence))
-        with pytest.raises(ValueError, match="clean this checkout"):
+        with pytest.raises(ValueError, match="reviewed documents"):
             desktop.held_tip(root, revision, session.run["target"], destination(root))
         (root / "task").write_text("subsequent local change")
         command(root, "commit", "-qam", "Subsequent local change")
+    # Neither an unrelated change to a tracked file nor untracked notes
+    # should land in the candidate, the index, or the published revision.
+    committed = command(root, "show", "HEAD:task")
+    (root / "task").write_text("personal edit")
+    (root / "notes").write_text("private notes")
+    command(root, "add", "task")
+    with pytest.raises(ValueError, match="staged"):
+        desktop.held_tip(root, revision, session.run["target"], destination(root))
+    command(root, "restore", "--staged", "--", "task")
+    config = root / "mcloop.json"
+    config.write_text("{}")
+    with pytest.raises(ValueError, match="reviewed documents"):
+        desktop.held_tip(root, revision, session.run["target"], destination(root))
+    config.unlink()
     tip = desktop.held_tip(root, revision, session.run["target"], destination(root))
     preview = fingerprint(root, "old")
     assert preview["review"]["baseline"]
@@ -597,6 +611,11 @@ def test_publish_held_without_dispatch(reviewed, monkeypatch, advanced):
     monkeypatch.setattr(main, "run_loop", lambda *a, **k: pytest.fail("dispatched editor"))
     assert desktop.execute(session)[0] == "published"
     assert command(remote, "rev-parse", "main").decode().strip() == tip
+    assert (root / "task").read_text() == "personal edit"
+    assert (root / "notes").read_text() == "private notes"
+    assert command(root, "show", ":task") == committed
+    assert command(remote, "show", "main:task") == committed
+    assert not command(remote, "ls-tree", "main", "--", "notes")
     assert session.run["heldRevision"] is None
 
 

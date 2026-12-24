@@ -237,9 +237,38 @@ def held_tip(root, held, earlier, target):
         raise ValueError("The held commit is outside this branch. Reconcile its history first.")
     if git(root, "merge-base", earlier["tip"], target["tip"], optional=True) != earlier["tip"]:
         raise ValueError("Remote history changed. Reconcile the branch first.")
-    status = git(root, "status", "--porcelain=v1", "-zuall", "--no-renames").split("\0")
-    if any(x and not x.startswith(("?? .mcloop/", "?? .duplo/", "?? logs/")) for x in status):
-        raise ValueError("Commit reviewed changes and clean this checkout before verification.")
+    # Only the committed tree is verified and pushed. Never include a dirty
+    # reviewed input in that tree or carry an unresolved index across approval.
+    protected = {
+        "PLAN.md",
+        "BUGS.md",
+        "SPEC.md",
+        "SOFTWARE_DESIGN.md",
+        "local.md",
+        "mcloop.json",
+        ".orchestra/config.json",
+        ".mcloop/config.json",
+        ".duplo/duplo.json",
+    }
+    protected.update(review_guard.snapshot(root).get("files", {}))
+    status = git(root, "status", "--porcelain=v1", "-zuall", "--no-renames", raw=True)
+    for entry in status.split(b"\0"):
+        if not entry:
+            continue
+        if entry[:2] not in (b" M", b" D", b" T", b"??"):
+            raise ValueError(
+                "Resolve conflicts and commit or clear staged changes before verification."
+            )
+        name = os.fsdecode(entry[3:])
+        if entry[:2] == b"??" and name in (
+            ".duplo/design-plan.json",
+            ".duplo/software-design.json",
+        ):
+            continue  # Private receipts are checked separately and never committed.
+        if name in protected:
+            raise ValueError(
+                "Commit reviewed documents and reconcile changed review inputs or settings."
+            )
     return head
 
 
