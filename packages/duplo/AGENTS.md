@@ -617,6 +617,8 @@ ID comments, preserving the sequence when a saved plan is extended.
 
 `test_review_policy.py` pins workflows, inline literals, built-in checks, rule versions and
 the syntax of named acceptance and check-building functions in `tests/fixtures/review_assets.json`.
+Missing functions fail even during pin regeneration. Ordinary imports normalize across Python
+versions while explicit lazy imports remain distinct.
 For changed review semantics bump the affected version in `review_policy.py`, then
 update the test pin. For compatible edits re-pin with the reason in the commit.
 

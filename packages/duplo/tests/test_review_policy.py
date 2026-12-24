@@ -208,7 +208,10 @@ def _syntax(value):
         return type(value).__name__, {
             key: _syntax(child)
             for key, child in ast.iter_fields(value)
-            if child is not None and child != []
+            if child is not None
+            and child != []
+            # Python 3.15 adds a zero flag to ordinary imports. Keep lazy imports distinct.
+            and not (key == "is_lazy" and not child)
         }
     if isinstance(value, list):
         return [_syntax(child) for child in value]
@@ -233,16 +236,26 @@ def _review_assets():
     # Review acceptance and required-check construction also depend on non-string code.
     for module, names in {
         "design_plan": ("_validate_review", "generate_design_plan"),
-        "plan_revision": ("generate_revision",),
+        "bounded_review": ("review_design",),
+        "plan_revision": ("generate_revision", "_review"),
         "desktop_review": ("existing_plan",),
-        "review_policy": ("plan_binding",),
-        "review_status": ("accepted", "criteria_for", "inspect"),
-        "software_design": ("validate_design", "_validate_verdict"),
+        "review_policy": ("plan_binding", "plan_procedure", "design_compatible"),
+        "review_status": ("accepted", "criteria_for", "inspect", "progress"),
+        "software_design": (
+            "validate_design",
+            "_validate_verdict",
+            "_read_state",
+            "require_design",
+            "ensure_design",
+        ),
     }.items():
         tree = ast.parse((root / (module + ".py")).read_text())
+        missing = set(names)
         for node in tree.body:
             if isinstance(node, ast.FunctionDef) and node.name in names:
+                missing.remove(node.name)
                 assets[f"{module}.{node.name}"] = policy.digest(_syntax(node))
+        assert not missing, f"Missing review functions in {module}: {sorted(missing)}"
     # Include inline context and new or annotated constants regardless of name.
     # Pin literals per module, ignoring formatting, comments and docstrings.
     for module in (
@@ -307,6 +320,27 @@ def test_review_assets():
     _check_review_assets()
 
 
+def test_import_pins_ignore_only_default_lazy_flag():
+    for source in ("import example", "from example import check"):
+        node = ast.parse(source).body[0]
+        assert "is_lazy" not in _syntax(node)[1]
+        if "is_lazy" in node._fields:
+            node.is_lazy = 1
+            assert _syntax(node)[1]["is_lazy"] == 1
+
+
+def test_missing_review_function_cannot_be_repinned(monkeypatch):
+    read = Path.read_text
+
+    def renamed(path, *args, **kwargs):
+        source = read(path, *args, **kwargs)
+        return source.replace("def ensure_design(", "def renamed_design(")
+
+    monkeypatch.setattr(Path, "read_text", renamed)
+    with pytest.raises(AssertionError, match="software_design.*ensure_design"):
+        _review_assets()
+
+
 def test_guard_detects_acceptance_and_default_changes(monkeypatch):
     read = Path.read_text
 
@@ -314,6 +348,8 @@ def test_guard_detects_acceptance_and_default_changes(monkeypatch):
         source = read(path, *args, **kwargs)
         if path.name == "design_plan.py":
             source = source.replace("if mandatory", "if True")
+        if path.name == "software_design.py":
+            source = source.replace('_validate_verdict(record["verdict"])', "pass")
         return source.replace('get("required", True)', 'get("required", False)')
 
     monkeypatch.setattr(Path, "read_text", modified)
@@ -325,6 +361,8 @@ def test_guard_detects_acceptance_and_default_changes(monkeypatch):
         "plan_revision.generate_revision",
         "desktop_review.existing_plan",
         "review_status.criteria_for",
+        "software_design._read_state",
+        "software_design.ensure_design",
     ):
         assert name in str(error.value)
 
