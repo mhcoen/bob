@@ -16,9 +16,9 @@ def snapshot(root):
         if raw is None and read(fd, ".duplo/reviewed-plan") is None:
             plan = read(fd, "PLAN.md")
             if bound(plan):
+                status=inspect(fd,root)
                 return dict(
-                    blocked="This plan cites a design without a local plan receipt. "
-                    "Restore review evidence or review on this Mac.",
+                    blocked=status["label"]+". "+status.get("detail",""),
                     standaloneAvailable=True,
                     plan=sha(plan),
                 )

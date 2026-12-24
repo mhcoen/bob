@@ -135,6 +135,22 @@ def test_cli_reconstructs_accepted_snapshots(tmp_path, monkeypatch):
     dr.apply(root, job, result, result["confirm"])
     inputs = dr.prepare_inputs(root)[1]
     assert inputs["desktop_snapshots"] == selected
+    from duplo import pipeline
+    from types import SimpleNamespace
+    from duplo.questioner import BuildPreferences
+
+    recovered = pipeline.design_inputs(
+        root,
+        inputs["specification"],
+        [SimpleNamespace(**item) for item in inputs["requirements"]],
+        [BuildPreferences(**item) for item in inputs["preferences"]],
+    )
+    assert recovered == inputs
+    assert (
+        pipeline.ensure_design(root, recovered)["id"]
+        == pipeline.require_design(root, recovered)["id"]
+    )
+    assert "desktop_snapshots" not in dr.prepare_inputs(root, reuse_supplements=False)[1]
     assert dr.software_design.require_design(root, inputs)["accepted"]
     (root / "SPEC.md").write_text(SPEC + " change")
     assert "desktop_snapshots" not in dr.prepare_inputs(root)[1]
@@ -179,3 +195,27 @@ def test_stop_prevents_next_call_and_publication(tmp_path, monkeypatch):
         dr.generate(root, job, summary, stop)
     assert len(hits) == 1
     assert not (root / dr.DESIGN).exists()
+
+
+def test_abandon_after_first_marker_and_reopen(tmp_path, monkeypatch):
+    root = prepare(tmp_path, monkeypatch)
+    job, result = stage(tmp_path, root, "design")
+    dr.apply(root, job, result, result["confirm"])
+    job, result = stage(tmp_path, root, "plan", plans)
+    original = dr.replace_exact
+
+    def fail(root, name, *args, **kwargs):
+        original(root, name, *args, **kwargs)
+        if name == dr.MARKER:
+            raise RuntimeError("after marker")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dr, "replace_exact", fail)
+        with pytest.raises(RuntimeError, match="after marker"):
+            dr.apply(root, job, result, result["confirm"])
+    saved = json.loads((job / "result.json").read_text())
+    assert (root / dr.MARKER).exists()
+    dr.apply(root, job, saved, result["confirm"], abandon=True)
+    assert not (root / dr.MARKER).exists()
+    assert not (root / dr.RECEIPT).exists()
+    assert dr.capture(root, tmp_path / "fresh", "plan")[0]["token"]

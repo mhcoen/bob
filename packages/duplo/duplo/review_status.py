@@ -142,9 +142,9 @@ def _link(folder, file, path, plan):
     if identity() != key:
         raise ValueError("Progress changed during inspection")
     if data.get("schema_version") != 1 or data.get("plan_path") != plan:
-        return None
+        return _cache_link(key, None)
     if data.get("stage") == "acknowledged":
-        return None
+        return _cache_link(key, None)
     if data["id"] + ".json" != file or data["stage"] != "settled":
         raise ValueError("Unresolved completion")
     obs = data["observations"]
@@ -174,6 +174,10 @@ def _link(folder, file, path, plan):
         path,
         file,
     )
+    return _cache_link(key, link)
+
+
+def _cache_link(key, link):
     with _cache_lock:
         _links[key] = link
         if len(_links) > 16384:
@@ -337,7 +341,22 @@ def inspect(fd, root):
         )
         if receipt is None:
             if orphan:
-                return missing(result)
+                lines = [
+                    line.strip()
+                    for line in read(fd, "PLAN.md").decode().splitlines()
+                    if bound(line.encode())
+                ]
+                if not lines or not all(
+                    re.match(BINDING, line) and ("sha256:" + result["design"] + ";") in line
+                    for line in lines
+                ):
+                    return missing(result)
+                return show(
+                    "design",
+                    "Design reviewed · Plan not formally reviewed",
+                    "This plan cites the current local design. Review the plan here or explicitly choose a standalone run.",
+                    ["plan"],
+                )
             return show(
                 "design",
                 "Design reviewed · Plan unreviewed",

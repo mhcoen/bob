@@ -37,22 +37,7 @@ def prepare_inputs(root: Path, *, reuse_supplements=True):
         spec.architecture, structured_entries=spec.platform_entries
     )
     text = format_spec_for_prompt(spec)
-    inputs = design_inputs(root, text, features, preferences)
-    if reuse_supplements:
-        from .software_design import _read_state
-
-        attempts = _read_state(root)["attempts"]
-        if attempts and attempts[-1]["accepted"]:
-            saved = attempts[-1]["inputs"]
-            # Only reconstruct the exact accepted context. Never send an old
-            # snapshot as part of a review of changed project inputs.
-            extras = "Existing design for consideration"
-            base = {k: v for k, v in saved.items() if k != "desktop_snapshots"}
-            base["reference_text"] = {
-                k: v for k, v in saved.get("reference_text", {}).items() if k != extras
-            }
-            if base == inputs:
-                inputs = saved
+    inputs = design_inputs(root, text, features, preferences, reuse_supplements=reuse_supplements)
     return spec, inputs
 
 

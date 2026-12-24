@@ -16,12 +16,12 @@ detects new files and appends tasks for anything missing.
 - `desktop_review.py` previews formal review inputs, stages design, plan and
   revision candidates in a private directory and applies a confirmed diff under
   both owners. Interrupted installs can be resumed or abandoned without a model call.
-  It shares `design_command.prepare_inputs` with the CLI, including digest-checked supplements.
+  The job records its own first-install marker for safe rollback.
 
 Crash handlers are installed by the CLI main entry only. Library imports leave host handlers alone.
 
 - `review_policy.py` owns versioned receipt fingerprints and the pure design renderer. Plan rules distinguish generation, adoption and revision. legacy_plan_v1.txt is immutable fingerprint input, never executed.
-- `review_status.py` verifies published evidence and progress offline using directory descriptors and a bounded cache of verified transition digests.
+- `review_status.py` verifies published evidence and progress offline using directory descriptors and a bounded cache of verified transition digests and unrelated record identities. Distinguishes current local design bindings from unavailable evidence.
 
 - `plan_revision.py`: Implements `duplo revise-plan` from a stopped project.
   Reads accepted design evidence and completion summaries, obtains task edits
@@ -34,7 +34,7 @@ Crash handlers are installed by the CLI main entry only. Library imports leave h
 - `revision_calls.py`: Owns revision transport and durable call limits without
   changing the fingerprint of the accepted software-design review policy.
 
-- `software_design.py`: Owns accepted design evidence and input freshness.
+- `software_design.py`: Owns accepted design evidence and reconstructs matching desktop supplements for the CLI and pipeline.
   Retains versioned attempts in `.duplo/software-design.json` and projects an
   accepted design into `SOFTWARE_DESIGN.md`. Requires complete requirement
   coverage and an accepting judgment. Records attempts before model execution

@@ -34,6 +34,7 @@ DESIGN = "SOFTWARE_DESIGN.md"
 PLAN = "PLAN.md"
 STATE = ".duplo/software-design.json"
 RECEIPT = ".duplo/design-plan.json"
+MARKER = ".duplo/reviewed-plan"
 
 
 def files_for(kind):
@@ -480,9 +481,18 @@ def _rollback(root, fd, job, result):
     """Undo only an installation we can still identify. Preserve later saves."""
     summary = result["summary"]
     notes = []
-    for name in reversed(files_for(summary["kind"])):
-        original = summary["files"][name]
-        key = result.get("swaps", {}).get(name)
+    names = files_for(summary["kind"])
+    if result.get("newMarker") and summary["kind"] != "design":
+        names = (*names, MARKER)
+    for name in reversed(names):
+        if name == MARKER:
+            original = "absent"
+            key = result["newMarker"]
+            installed = sha((key + "\n").encode())
+        else:
+            original = summary["files"][name]
+            key = result.get("swaps", {}).get(name)
+            installed = result["proposed"][name]
         if not key:
             continue
         if not re.fullmatch("[0-9a-f]{32}", key):
@@ -494,15 +504,15 @@ def _rollback(root, fd, job, result):
         undo = result.setdefault("undo", {}).setdefault(name, uuid4().hex)
         atomic_write_json(job / "result.json", result)
         try:
-            recover_swap(root, name, undo, result["proposed"][name], original)
-            recover_swap(root, name, key, original, result["proposed"][name])
+            recover_swap(root, name, undo, installed, original)
+            recover_swap(root, name, key, original, installed)
             current = sha(read(fd, name))
         except ValueError as exc:
             notes.append(f"{name}: {exc}")
             continue
         if current == original:
             continue
-        if current != result["proposed"][name]:
+        if current != installed:
             notes.append(f"{name}: preserved intervening edit")
             continue
         if original == "absent":
@@ -573,6 +583,12 @@ def apply(root, job, result, confirm, *, abandon=False):
             ):
                 raise ValueError("Review settings changed. Preview again.")
             result.setdefault("swaps", {name: uuid4().hex for name in files_for(summary["kind"])})
+            if (
+                summary["kind"] != "design"
+                and not result.get("newMarker")
+                and read(fd, MARKER) is None
+            ):
+                result.setdefault("newMarker", uuid4().hex)
             result["state"] = "applying"
             atomic_write_json(job / "result.json", result)
             if read(fd, ".duplo/.gitignore") is None:
@@ -590,8 +606,15 @@ def apply(root, job, result, confirm, *, abandon=False):
                     replace_exact(
                         root, name, summary["files"][name], content, attempt=result["swaps"][name]
                     )
-            if summary["kind"] != "design" and read(fd, ".duplo/reviewed-plan") is None:
-                replace_exact(root, ".duplo/reviewed-plan", "absent", b"1\n")
+            if key := result.get("newMarker"):
+                if not re.fullmatch("[0-9a-f]{32}", key):
+                    raise ValueError("Invalid marker recovery key.")
+                marker = (key + "\n").encode()
+                recover_swap(root, MARKER, key, "absent", sha(marker))
+                if read(fd, MARKER) is None:
+                    replace_exact(root, MARKER, "absent", marker, attempt=key)
+                elif read(fd, MARKER) != marker:
+                    raise ValueError("Plan marker changed. Inspect the project before applying.")
             result["state"] = "applied"
             atomic_write_json(job / "result.json", result)
         finally:

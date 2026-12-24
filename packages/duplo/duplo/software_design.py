@@ -184,7 +184,12 @@ def _files(root: Path) -> dict[str, str]:
 
 
 def design_inputs(
-    root: Path, spec_text: str, features: list[Feature], preferences: list[BuildPreferences]
+    root: Path,
+    spec_text: str,
+    features: list[Feature],
+    preferences: list[BuildPreferences],
+    *,
+    reuse_supplements: bool = True,
 ) -> dict:
     snapshots = _files(root)
     reference_text = {}
@@ -193,7 +198,7 @@ def design_inputs(
             path = root / name
             if path.suffix.lower() in {".md", ".txt"} and path.stat().st_size <= 100_000:
                 reference_text[name] = path.read_text(encoding="utf-8")
-    return {
+    inputs = {
         "specification": spec_text,
         "requirements": sorted(
             (
@@ -206,6 +211,20 @@ def design_inputs(
         "files": snapshots,
         "reference_text": reference_text,
     }
+    if reuse_supplements:
+        attempts = _read_state(root)["attempts"]
+        if attempts and attempts[-1]["accepted"]:
+            saved = attempts[-1]["inputs"]
+            # Only reconstruct the exact accepted context. Never send an old
+            # snapshot as part of a review of changed project inputs.
+            extras = "Existing design for consideration"
+            base = {k: v for k, v in saved.items() if k != "desktop_snapshots"}
+            base["reference_text"] = {
+                k: v for k, v in saved.get("reference_text", {}).items() if k != extras
+            }
+            if base == inputs:
+                inputs = saved
+    return inputs
 
 
 def _read_state(root: Path) -> dict:

@@ -138,3 +138,32 @@ def test_repeated_retry_history(tmp_path, monkeypatch):
         assert not reader.progress(fd, tmp_path, baseline, current)[0]
     finally:
         os.close(fd)
+
+
+def test_local_design_only_and_missing_evidence(tmp_path, monkeypatch):
+    from duplo import review_status
+    from mcloop.review_guard import snapshot
+    import os
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    case = CASES["accepted"]
+    plan = tmp_path / "PLAN.md"
+    plan.write_text(case["plan"]["candidate"])
+    fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        assert review_status.inspect(fd, tmp_path)["state"] == "unknown"
+        (tmp_path / ".duplo").mkdir()
+        (tmp_path / ".duplo/software-design.json").write_text(
+            json.dumps(dict(schema_version=1, attempts=[case["design"]]))
+        )
+        (tmp_path / "SPEC.md").write_text(case["spec"])
+        (tmp_path / "SOFTWARE_DESIGN.md").write_text(policy.render_design(case["design"]))
+        assert review_status.inspect(fd, tmp_path)["state"] == "design"
+        guard = snapshot(tmp_path)
+        assert guard["standaloneAvailable"] and "not formally reviewed" in guard["blocked"]
+        plan.write_text(plan.read_text().replace(case["design"]["design_digest"], "0" * 64))
+        assert review_status.inspect(fd, tmp_path)["state"] == "unknown"
+        (tmp_path / ".duplo/reviewed-plan").touch()
+        assert not snapshot(tmp_path).get("standaloneAvailable")
+    finally:
+        os.close(fd)
