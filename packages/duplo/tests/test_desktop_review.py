@@ -81,3 +81,17 @@ def test_preview_rejects_implicit_model_call(tmp_path, monkeypatch):
     monkeypatch.setattr("duplo.build_prefs.query", lambda *a, **k: pytest.fail("Called model"))
     with pytest.raises(ValueError, match="structured stack"):
         dr.capture(root, tmp_path / "draft", "design")
+
+
+def test_recover_interrupted_install_without_call(tmp_path, monkeypatch):
+    root = prepare(tmp_path, monkeypatch)
+    design = root / dr.DESIGN
+    design.write_text("My original")
+    job, result = stage(tmp_path, root, "design")
+    key = "a" * 32
+    result.update(state="applying", swaps={dr.DESIGN: key, dr.STATE: "b" * 32})
+    design.rename(root / (".review-old-" + key))
+    (root / (".review-new-" + key)).write_bytes((job / "candidate" / dr.DESIGN).read_bytes())
+    dr.apply(root, job, result, result["confirm"])
+    assert design.read_bytes() == (job / "candidate" / dr.DESIGN).read_bytes()
+    assert (job / "original" / dr.DESIGN).read_text() == "My original"

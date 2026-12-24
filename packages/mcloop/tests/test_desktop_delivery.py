@@ -464,3 +464,33 @@ def test_reviewed_change_after_local_delivery_holds_retry(reviewed):
             publish(session, root, revision)
     assert session.run["held"]
     assert command(remote, "rev-parse", "main").decode().strip() == session.run["target"]["tip"]
+
+
+def test_held_range_requires_passing_checks_and_independent_review(reviewed, monkeypatch):
+    from mcloop import checks, task_review
+
+    root, _, _, session = reviewed
+    session.run.update(client="claude")
+    with Candidate(session, root) as work:
+        plan = work.path / "PLAN.md"
+        revision = work.complete("one", [find_next(parse(plan))], plan, reason="Confirmed")
+    session.run.update(id="next", before=revision, documents=[], heldRevision=revision)
+    monkeypatch.setattr(display, "operator", session)
+    with Candidate(session, root) as work:
+        session.candidate = work
+        monkeypatch.setattr(
+            checks, "run_checks", lambda *a, **k: checks.CheckResult(True, "", "(none)")
+        )
+        with pytest.raises(ValueError, match="failed verification"):
+            work.reverify_held()
+        monkeypatch.setattr(
+            checks, "run_checks", lambda *a, **k: checks.CheckResult(True, "OK", "test")
+        )
+
+        def review(path, policy, *args, **kwargs):
+            assert policy.model == "codex/subscription"
+            return task_review.TaskReview(True, "passed")
+
+        monkeypatch.setattr(task_review, "review_task", review)
+        work.reverify_held()
+        assert session.run["reverified"] == revision

@@ -329,13 +329,16 @@ def generate(root, job, request, invoke=None):
     )
 
 
-def replace_exact(root, name, expected, content):
+def replace_exact(root, name, expected, content, *, attempt=None):
     """Compare the displaced inode before installing by exclusive link."""
     target = root / name
     if target.parent.is_symlink() or target.is_symlink():
         raise ValueError("Refusing symbolic link.")
-    temp = target.with_name(".review-new-" + uuid4().hex)
-    old = target.with_name(".review-old-" + uuid4().hex)
+    key = attempt or uuid4().hex
+    temp = target.with_name(".review-new-" + key)
+    old = target.with_name(".review-old-" + key)
+    if os.path.lexists(old):
+        raise ValueError("Recover the previous document before replacing it.")
     with temp.open("xb") as out:
         os.fchmod(out.fileno(), 0o600)
         out.write(content)
@@ -362,6 +365,27 @@ def replace_exact(root, name, expected, content):
         temp.unlink(missing_ok=True)
 
 
+def recover_swap(root, name, key, expected, proposed):
+    """Repair a crash between capture, exclusive install and link cleanup."""
+    target = root / name
+    temp = target.with_name(".review-new-" + key)
+    old = target.with_name(".review-old-" + key)
+    if any(path.is_symlink() for path in (target, temp, old, target.parent)):
+        raise ValueError("Review path changed during recovery.")
+    if old.exists() and sha(old.read_bytes()) != expected:
+        raise ValueError("Preserved intervening save at " + str(old))
+    if temp.exists():
+        if not temp.is_file() or sha(temp.read_bytes()) != proposed:
+            raise ValueError("Inspect the interrupted review write at " + str(temp))
+        temp.unlink()
+    if old.exists():
+        if not target.exists():
+            os.link(old, target)
+        elif sha(target.read_bytes()) != proposed and not target.samefile(old):
+            raise ValueError("Preserved competing save and original at " + str(old))
+        old.unlink()
+
+
 def apply(root, job, result, confirm):
     summary = result["summary"]
     proposed = result["proposed"]
@@ -376,6 +400,13 @@ def apply(root, job, result, confirm):
         completion.require_reconciled(root)
         fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
         try:
+            if result["state"] == "applying":
+                for name, key in result.get("swaps", {}).items():
+                    if name not in files_for(summary["kind"]) or not re.fullmatch(
+                        "[0-9a-f]{32}", key
+                    ):
+                        raise ValueError("Invalid review recovery record.")
+                    recover_swap(root, name, key, summary["files"][name], proposed[name])
             for name, expected in summary["files"].items():
                 current = sha(read(fd, name))
                 if current != expected and not (
@@ -393,6 +424,7 @@ def apply(root, job, result, confirm):
                 != summary["globalConfig"]
             ):
                 raise ValueError("Review settings changed. Preview again.")
+            result.setdefault("swaps", {name: uuid4().hex for name in files_for(summary["kind"])})
             result["state"] = "applying"
             atomic_write_json(job / "result.json", result)
             if read(fd, ".duplo/.gitignore") is None:
@@ -407,7 +439,9 @@ def apply(root, job, result, confirm):
                 if sha(content) != proposed[name]:
                     raise ValueError("Review candidate changed.")
                 if sha(read(fd, name)) != proposed[name]:
-                    replace_exact(root, name, summary["files"][name], content)
+                    replace_exact(
+                        root, name, summary["files"][name], content, attempt=result["swaps"][name]
+                    )
             if summary["kind"] != "design" and read(fd, ".duplo/reviewed-plan") is None:
                 replace_exact(root, ".duplo/reviewed-plan", "absent", b"1\n")
             result["state"] = "applied"

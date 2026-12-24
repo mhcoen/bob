@@ -68,7 +68,9 @@ def publish(session, root, revision):
                     raise ValueError("This revision requires renewed verification.")
                 review_guard.check(root, session.run, settled=True)
             except (ValueError, OSError) as exc:
-                session.publish(held=True)
+                session.publish(
+                    held=True, heldRevision=revision, heldClient=session.run.get("client")
+                )
                 raise display.PublicationPaused(
                     f"Kept {revision[:12]} locally. {exc} Reverify before publication."
                 ) from exc
@@ -82,8 +84,20 @@ def publish(session, root, revision):
                 remote,
                 revision + ":" + ref,
             )
-        session.publish(target=dict(target, tip=revision), pushed=revision, delivery=None)
+        session.publish(
+            target=dict(target, tip=revision),
+            pushed=revision,
+            delivery=None,
+            heldRevision=None,
+            held=False,
+        )
         display.report("push_returned", revision=revision[:12])
+        try:
+            review_guard.check(root, session.run, settled=True)
+        except (ValueError, OSError) as exc:
+            raise display.PublicationPaused(
+                f"Published {revision[:12]}. Inputs changed. Stopped for follow-up review: {exc}"
+            ) from exc
     except display.PublicationPaused:
         raise
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
@@ -186,6 +200,7 @@ class Candidate:
         self.included = set(session.run["documents"])
         self.keep = False
         self.progress = []
+        self.private_inputs = {}
         self.reviewed = session.run.get("review", {}).get("files", {}).get("PLAN.md")
 
     def check_review(self, settled=False):
@@ -194,7 +209,7 @@ class Candidate:
         if self.reviewed:
             review_guard.matches(
                 self.path,
-                dict(run["review"]["files"], **{"PLAN.md": self.reviewed}),
+                {**run["review"]["files"], **self.private_inputs, "PLAN.md": self.reviewed},
                 candidate=True,
             )
 
@@ -270,6 +285,15 @@ class Candidate:
         from mcloop.main import _ensure_bugs_file
 
         _ensure_bugs_file(path / "BUGS.md")
+        # Ignore-only local context stays on the owner Mac, outside the task
+        # tree. Its live digest is still checked at each boundary.
+        if self.reviewed:
+            self.private_inputs = {
+                name: "absent"
+                for name in self.session.run["review"]["files"]
+                if (name == "local.md" or name.startswith("ref/"))
+                and not os.path.lexists(path / name)
+            }
         self.session.publish(candidate=str(path))
         self.check_review()
         return self
@@ -280,6 +304,40 @@ class Candidate:
             self.session.publish(candidate="")
         else:
             self.session.publish(candidate=str(self.path))
+
+    def reverify_held(self):
+        """A fresh push approval must cover and verify the earlier held work."""
+        from mcloop import checks, task_review
+        from mcloop.acceptance import require_executed
+
+        run = self.session.run
+        held = run["heldRevision"]
+        if git(self.path, "merge-base", held, self.base) != held:
+            raise ValueError("Reconcile the branch with the held revision first.")
+        base = git(self.path, "rev-parse", held + "^")
+        self.check_review(settled=True)
+        policy = task_review.load_policy(self.path)
+        paths = git(self.path, "diff", "--name-only", "-z", base, "--").split("\0")
+        tree = self.candidate_tree()
+        result = require_executed(
+            checks.run_checks(self.path, changed_files=[p for p in paths if p])
+        )
+        if not result.passed or self.candidate_tree() != tree:
+            raise ValueError("Held work failed verification or changed. Nothing published.")
+        self.check_review(settled=True)
+        review = task_review.review_task(
+            self.path,
+            policy,
+            "Revalidate held work against current requirements: "
+            + git(self.path, "log", "-1", "--format=%s", held),
+            base,
+            "manual",
+            checks=result,
+        )
+        if not review.passed or self.candidate_tree() != tree:
+            raise ValueError("Held work needs further review. " + review.output[:250])
+        self.check_review(settled=True)
+        self.session.publish(reverified=held)
 
     def remember_task(self, plan, task, baseline):
         # Kept outside the checkout. Never infer a task from an old baseline

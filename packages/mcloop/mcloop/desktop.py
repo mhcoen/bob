@@ -465,8 +465,16 @@ def start(
             raise ValueError("Finish the interrupted local commit before starting more work.")
         if packet.get("previous") != previous.get("id", ""):
             raise ValueError("This start was already superseded.")
+        held = previous.get("heldRevision") if previous.get("root") == str(root) else None
+        if held and push and not retry_push:
+            if packet.get("reverify") != held or client != previous.get("heldClient"):
+                raise ValueError(
+                    "Approve verification with the original editor and independent reviewer first."
+                )
         now = time.time()
         run = dict(
+            heldRevision=held,
+            heldClient=previous.get("heldClient"),
             version=VERSION,
             build=preview["build"],
             review=preview.get("review", {}),
@@ -646,6 +654,10 @@ def execute(session):
 
         with Candidate(session, root) as candidate:
             session.candidate = candidate
+            if r.get("heldRevision") and r["push"]:
+                with completion.project_owner(root):
+                    completion.require_reconciled(root)
+                    candidate.reverify_held()
             if r["mode"] == "adopt":
                 with completion.project_owner(root):
                     completion.require_reconciled(root)

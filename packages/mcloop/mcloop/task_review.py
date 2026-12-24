@@ -926,8 +926,10 @@ def review_task(
 ) -> TaskReview:
     if not policy.enabled:
         return TaskReview(True, "Requirement review disabled")
-    from mcloop.display import report
+    from mcloop.display import candidate, report
 
+    if work := candidate():
+        work.check_review()
     report("review_started", model=policy.model)
     started = time.monotonic()
     stage_started = started
