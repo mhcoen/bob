@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -28,19 +27,24 @@ def source(base):
 
 
 def describe(base):
-    def git(*args):
+    from .desktop import git
+
+    def inspect(*args):
         try:
-            return subprocess.check_output(
-                ["git", "-C", str(base), *args], timeout=4, stderr=subprocess.DEVNULL, text=True
-            ).strip()
-        except (OSError, subprocess.SubprocessError):
+            return git(base, *args, timeout=4)
+        except (OSError, ValueError):
             return None
 
-    changes = git("status", "--porcelain", "--", "packages")
+    changes = inspect("status", "--porcelain", "--", "packages")
+    return manifest(base, inspect("rev-parse", "HEAD"), None if changes is None else bool(changes))
+
+
+def manifest(base, revision, modified):
+    """The standalone app builder supplies the Git metadata it already checked."""
     return dict(
         protocol=PROTOCOL,
-        revision=git("rev-parse", "HEAD"),
-        modified=None if changes is None else bool(changes),
+        revision=revision,
+        modified=modified,
         digest=source(base),
         operations=list(OPERATIONS),
     )

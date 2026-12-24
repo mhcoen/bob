@@ -157,7 +157,7 @@ def environment() -> dict:
     return env
 
 
-def git(root: Path, *args: str, optional=False, raw=False):
+def git(root: Path, *args: str, optional=False, raw=False, timeout=8):
     try:
         proc = subprocess.run(
             [
@@ -173,7 +173,7 @@ def git(root: Path, *args: str, optional=False, raw=False):
             cwd=root,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            timeout=8,
+            timeout=timeout,
             env=environment(),
         )
     except subprocess.TimeoutExpired as exc:

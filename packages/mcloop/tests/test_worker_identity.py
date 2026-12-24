@@ -43,3 +43,24 @@ def test_matching_install_and_post_preview_change(tmp_path, monkeypatch):
     path.write_text("# modified after preview")
     with pytest.raises(ValueError, match="Engine changed"):
         worker_identity.verify(preview, "run")
+
+
+def test_engine_description_uses_noninteractive_git(tmp_path, monkeypatch):
+    calls = []
+
+    def inspect(args, **options):
+        calls.append((args, options))
+        return subprocess.CompletedProcess(
+            args, 0, b"revision\n" if "rev-parse" in args else b"", b""
+        )
+
+    monkeypatch.setattr(subprocess, "run", inspect)
+    monkeypatch.setattr(worker_identity, "source", lambda base: "digest")
+    description = worker_identity.describe(tmp_path)
+    assert len(calls) == 2
+    for _, options in calls:
+        assert options["env"]["GIT_TERMINAL_PROMPT"] == "0"
+        assert options["stdin"] == subprocess.DEVNULL
+        assert options["timeout"] == 4
+    assert description["modified"] is False
+    assert description["revision"] == "revision"
