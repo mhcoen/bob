@@ -18,3 +18,72 @@ def test_legacy_policies(name):
     assert not policy.compatible(receipt, "plan", policy.legacy_plan_digest([]))
     assert not policy.compatible(dict(receipt, policy={}), "plan", receipt["policy_digest"])
     assert receipt["accepted"] == (name in ("accepted", "custom"))
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_readonly_progress(name, tmp_path, monkeypatch):
+    import os
+    from duplo import review_status as status
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    case = CASES[name]
+    folder = tmp_path / ".duplo"
+    folder.mkdir()
+    state = case["design"]
+    plan = case["plan"]
+    if name == "custom":
+        config = tmp_path / ".orchestra/config.json"
+        config.parent.mkdir()
+        config.write_text(
+            json.dumps({"role_bindings": {"plan_author": {"criteria": case["criteria"]}}})
+        )
+    (folder / "software-design.json").write_text(
+        json.dumps(dict(schema_version=1, attempts=[state]))
+    )
+    (folder / "design-plan.json").write_text(json.dumps(plan))
+    spec = tmp_path / "SPEC.md"
+    spec.write_text(case["spec"])
+    doc = tmp_path / "SOFTWARE_DESIGN.md"
+    doc.write_text(policy.render_design(state))
+    path = tmp_path / "PLAN.md"
+    path.write_text(plan["candidate"])
+    fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+
+        def check():
+            return status.inspect(fd, tmp_path)["state"]
+
+        assert check() == ("current" if plan["accepted"] else "unfinished")
+        if name == "accepted":
+            path.write_text(case["after"])
+            assert check() == "gap"
+            record = tmp_path / ".mcloop/completions/task.json"
+            record.parent.mkdir(parents=True)
+            record.write_text(
+                json.dumps(
+                    dict(
+                        id="task",
+                        schema_version=1,
+                        plan_path=str(path),
+                        stage="settled",
+                        plan_before=plan["candidate"],
+                        tasks=[dict(id="T-000001")],
+                        observations=[
+                            dict(stage="verified"),
+                            dict(stage="commit_returned", commit_hash="abc"),
+                            dict(stage="plan_updated", plan_after=case["after"]),
+                            dict(stage="settled"),
+                        ],
+                    )
+                )
+            )
+            assert check() == "current"
+            path.write_text(case["after"].replace("swift build", "swift build --verbose"))
+            assert check() == "gap"
+            spec.write_text(case["stale"])
+            assert check() == "stale"
+        doc.unlink()
+        assert check() == "stale"
+        assert not doc.exists()
+    finally:
+        os.close(fd)
