@@ -78,6 +78,16 @@ def test_readonly_progress(name, tmp_path, monkeypatch):
                 )
             )
             assert check() == "current"
+            with monkeypatch.context() as cache:
+                cache.setattr(
+                    status, "advance", lambda *a: pytest.fail("replayed settled history")
+                )
+                assert check() == "current"
+            saved = record.read_text()
+            record.write_text(saved.replace("T-000001", "T-000002"))
+            assert check() != "current"
+            record.write_text(saved)
+            assert check() == "current"
             path.write_text(case["after"].replace("swift build", "swift build --verbose"))
             assert check() == "gap"
             spec.write_text(case["stale"])
@@ -87,3 +97,15 @@ def test_readonly_progress(name, tmp_path, monkeypatch):
         assert not doc.exists()
     finally:
         os.close(fd)
+
+
+def test_procedures_cannot_be_substituted():
+    for name in policy.PROCEDURES:
+        rules = policy.plan_policy(name, [])
+        entry = dict(policy=rules, policy_digest=rules["rules"])
+        if name != "generation":
+            entry["previous_plan"] = "abc"
+        assert policy.plan_procedure(entry, []) == name
+        assert not policy.plan_procedure(dict(entry, policy=dict(rules, procedure="other")), [])
+    old = CASES["accepted"]
+    assert not policy.plan_procedure(dict(old["plan"], previous_plan="abc"), old["criteria"])

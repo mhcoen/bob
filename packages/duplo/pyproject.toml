@@ -33,6 +33,7 @@ include = ["duplo", "duplo.*"]
 # .orchestra/workflows/ directory; Orchestra resolves templates and
 # schemas relative to the .orc file, so all three globs must travel together.
 duplo = [
+    "legacy_plan_v1.txt",
     "workflows/*.orc",
     "workflows/templates/*.md",
     "workflows/schemas/*.json",

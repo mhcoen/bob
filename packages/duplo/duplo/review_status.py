@@ -3,6 +3,8 @@
 import hashlib
 import json
 import os
+from collections import OrderedDict
+from threading import Lock
 import re
 import stat
 from contextlib import ExitStack, contextmanager
@@ -11,7 +13,7 @@ from pathlib import Path
 from bob_tools.planfile import complete_task, fail_task, parse_plan, render_plan, reset_task
 from bob_tools.planfile.model import PlanSyntaxError, PlanValidationError, PlanInconsistencyError
 from .plan_author_role import PLAN_AUTHOR_CRITERIA
-from .review_policy import DESIGN_V1, compatible, digest, legacy_plan_digest, render_design
+from .review_policy import DESIGN_V1, compatible, digest, plan_procedure, render_design
 
 DESIGN_CHECKS = "requirements architecture alternatives data_lifecycle failures maintainability verification unresolved_decisions".split()
 PLAN_CHECKS = (
@@ -120,62 +122,98 @@ def same_transition(before, expected, actual):
     )
 
 
+_links = OrderedDict()
+_cache_lock = Lock()
+
+
+def _link(folder, file, path, plan):
+    def identity():
+        st = os.stat(file, dir_fd=folder, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise ValueError("Unsafe progress record")
+        return (plan, path, file, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+    key = identity()
+    with _cache_lock:
+        if key in _links:
+            _links.move_to_end(key)
+            return _links[key]
+    data = json.loads(read(folder, file))
+    if identity() != key:
+        raise ValueError("Progress changed during inspection")
+    if data.get("schema_version") != 1 or data.get("plan_path") != plan:
+        return None
+    if data.get("stage") == "acknowledged":
+        return None
+    if data["id"] + ".json" != file or data["stage"] != "settled":
+        raise ValueError("Unresolved completion")
+    obs = data["observations"]
+    if [x["stage"] for x in obs] != ["verified", "commit_returned", "plan_updated", "settled"]:
+        raise ValueError("Incomplete progress record")
+    before, after = data["plan_before"], obs[2]["plan_after"]
+    action = data.get("action", "complete")
+    if path.endswith("completions") and action != "complete":
+        raise ValueError("Unexpected completion action")
+    if path.endswith("progress") and not data.get("reason"):
+        raise ValueError("Missing decision")
+    if not data["tasks"] or (
+        action == "complete" and not obs[1].get("commit_hash") and not data.get("reason")
+    ):
+        raise ValueError("Missing completion evidence")
+    try:
+        valid = same_transition(before, advance(before, data["tasks"], action), after)
+    except (ValueError, LookupError, PlanSyntaxError, PlanValidationError, PlanInconsistencyError):
+        valid = False
+    link = (
+        sha(before.encode()),
+        data.get("created_at", ""),
+        sha(after.encode()),
+        action,
+        data["tasks"][-1]["id"],
+        valid,
+        path,
+        file,
+    )
+    with _cache_lock:
+        _links[key] = link
+        if len(_links) > 16384:
+            _links.popitem(last=False)
+    return link
+
+
 def progress(fd, root, start, current, *, verified=None):
     edges = {}
-    remaining = 64 << 20
     for path in (".mcloop/completions", ".mcloop/plan-progress"):
         try:
             with directory(fd, path.split("/")) as folder:
                 for file in os.listdir(folder):
-                    if not file.endswith(".json"):
-                        continue
-                    raw = read(folder, file, min(8 << 20, remaining))
-                    remaining -= len(raw)
-                    data = json.loads(raw)
-                    if data.get("schema_version") != 1 or data.get("plan_path") != str(
-                        Path(root) / "PLAN.md"
-                    ):
-                        continue
-                    if data["id"] + ".json" != file or data["stage"] != "settled":
-                        if data.get("stage") != "acknowledged":
-                            return False, "Unresolved completion"
-                        continue
-                    obs = data["observations"]
-                    if [x["stage"] for x in obs] != [
-                        "verified",
-                        "commit_returned",
-                        "plan_updated",
-                        "settled",
-                    ]:
-                        return False, "Incomplete progress record"
-                    before = data["plan_before"]
-                    after = obs[2]["plan_after"]
-                    action = data.get("action", "complete")
-                    if path.endswith("completions") and action != "complete":
-                        return False, "Unexpected completion action"
-                    if path.endswith("progress") and not data.get("reason"):
-                        return False, "Missing decision"
-                    if not data["tasks"] or (
-                        action == "complete"
-                        and not obs[1].get("commit_hash")
-                        and not data.get("reason")
-                    ):
-                        return False, "Missing completion evidence"
-                    edges.setdefault(before, []).append((data, after, action))
+                    if file.endswith(".json"):
+                        try:
+                            link = _link(folder, file, path, str(Path(root) / "PLAN.md"))
+                        except (ValueError, FileNotFoundError) as exc:
+                            return False, str(exc)
+                        if link:
+                            edges.setdefault(link[0], []).append(link)
         except FileNotFoundError:
             continue
     last = ""
+    cursor = sha(start.encode())
     for records in edges.values():
-        records.sort(key=lambda row: row[0].get("created_at", ""))
-    while edges.get(start):
-        candidates = edges.get(start, [])
-        record, after, action = candidates.pop(0)
+        records.sort(key=lambda row: row[1], reverse=True)
+    while edges.get(cursor):
+        candidates = edges[cursor]
+        _, _, cursor, action, task, valid, path, file = candidates.pop()
         if candidates and action != "fail":
             return False, "Conflicting records after " + (last or "review")
-        if not same_transition(start, advance(start, record["tasks"], action), after):
-            return False, last
-        start = after
-        last = record["tasks"][-1]["id"]
+        if not valid:
+            return False, "Unverified transition after " + (last or "review")
+        last = task
+    if cursor == sha(current.encode()):
+        start = current
+    elif last:
+        start = json.loads(read(fd, path + "/" + file))["observations"][2]["plan_after"]
+        if sha(start.encode()) != cursor:
+            return False, "Progress changed. Inspect again."
     if verified is not None:
         verified.append(start)
     if start != current:
@@ -190,6 +228,25 @@ def progress(fd, root, start, current, *, verified=None):
                 ) + f"PLAN.md line {line}: expected {expected[:130]!r}, found {actual[:130]!r}"
         return False, "PLAN.md line endings changed."
     return True, last
+
+
+BINDING = r"^Software design: SOFTWARE_DESIGN\.md; sha256:[a-f0-9]{64}; decisions: [A-Za-z0-9_, -]+\.(?= |$|\r)"
+
+
+def bound(plan):
+    return bool(
+        plan and re.search(r"(?im)^\s*Software design:\s*SOFTWARE_DESIGN\.md", plan.decode())
+    )
+
+
+def missing(result):
+    return dict(
+        result,
+        state="unknown",
+        label="Review evidence unavailable",
+        detail="This plan cites a design but has no local receipt. Restore evidence or review here. Standalone execution requires explicit approval.",
+        actions=["review", "plan"],
+    )
 
 
 def inspect(fd, root):
@@ -208,8 +265,11 @@ def inspect(fd, root):
             return show(
                 "unknown", "Review status unavailable", "Restore the missing plan receipt."
             )
+        orphan = receipt is None and bound(read(fd, "PLAN.md"))
+        if orphan:
+            result.update(boundWithoutEvidence=True)
         if raw is None and receipt is None:
-            return result
+            return missing(result) if orphan else result
         state = json.loads(raw)
         if type(state["schema_version"]) is not int or state["schema_version"] != 1:
             raise ValueError
@@ -265,6 +325,8 @@ def inspect(fd, root):
             findings=record["review"][:4000],
         )
         if receipt is None:
+            if orphan:
+                return missing(result)
             return show(
                 "design",
                 "Design reviewed · Plan unreviewed",
@@ -277,7 +339,8 @@ def inspect(fd, root):
         if plan["design_digest"] != result["design"]:
             return stale("Design")
         criteria = criteria_for(fd)
-        if not compatible(plan, "plan", legacy_plan_digest(criteria), criteria):
+        procedure = plan_procedure(plan, criteria)
+        if not procedure:
             return stale("Plan criteria or policy")
         required = dict.fromkeys(PLAN_CHECKS, True)
         required.update({c["id"]: c["required"] for c in criteria})
@@ -297,13 +360,19 @@ def inspect(fd, root):
         current = read(fd, "PLAN.md")
         if current is None:
             return stale("PLAN.md")
-        result.update(baseline=plan["candidate_digest"], plan=sha(current), planPolicy=1)
+        result.update(
+            baseline=plan["candidate_digest"],
+            plan=sha(current),
+            planPolicy=plan.get("policy", {}).get("version", 1),
+            procedure=procedure,
+        )
         ok, last = progress(fd, root, plan["candidate"], current.decode())
         if not ok:
             return show(
                 "gap",
                 "Progress needs reconciliation",
-                last or "Check PLAN.md against the reviewed version",
+                (last or "Check PLAN.md against the reviewed version")
+                + ". Inspect the work and restore the verified task status before retrying. Unproven ticks cannot be approved by revision.",
                 ["reconcile"],
             )
         return show(

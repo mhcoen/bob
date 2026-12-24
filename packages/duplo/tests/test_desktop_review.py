@@ -138,3 +138,26 @@ def test_cli_reconstructs_accepted_snapshots(tmp_path, monkeypatch):
     assert dr.software_design.require_design(root, inputs)["accepted"]
     (root / "SPEC.md").write_text(SPEC + " change")
     assert "desktop_snapshots" not in dr.prepare_inputs(root)[1]
+
+
+@pytest.mark.parametrize("provider", ["deepseek", "moonshot"])
+def test_per_review_consent(tmp_path, monkeypatch, provider):
+    root = prepare(tmp_path, monkeypatch)
+    approval = dr.capture(root, tmp_path / "preview", "design", provider=provider)[0]
+
+    def invoke(work, role, prompt, timeout):
+        actors.append(role.adapter)
+        return dr.bounded_review._invoke(work, role, prompt, timeout)
+
+    actors = []
+    (tmp_path / "unauthorized").mkdir()
+    with pytest.raises(ValueError, match="Confirm the project"):
+        dr.generate(root, tmp_path / "unauthorized", approval, invoke)
+    assert not actors
+    job = tmp_path / "authorized"
+    job.mkdir()
+    result = dr.generate(root, job, dict(approval, paidApproval=approval["token"]), invoke)
+    assert actors == ["claude_code_text", provider, "claude_code_text"]
+    assert result["state"] == "ready"
+    record = json.loads((job / "candidate" / dr.STATE).read_text())["attempts"][-1]
+    assert record["actors"]["reviewer"]["adapter"] == provider

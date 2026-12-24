@@ -24,8 +24,9 @@ from orchestra import billing
 from . import bounded_review, design_plan, software_design
 from .design_command import prepare_inputs
 from .file_ops import project_owner
-from .review_policy import digest, policy
+from .review_policy import digest, plan_policy
 from .review_status import PLAN_CHECKS, read, sha
+from .revision_calls import DIRECT, direct_review
 from .revision_edits import EDIT_INSTRUCTIONS, apply_edits, plan_hash
 from .spec_reader import read_spec
 
@@ -39,7 +40,7 @@ def files_for(kind):
     return (DESIGN, STATE) if kind == "design" else (PLAN, RECEIPT)
 
 
-def capture(root, stage, kind, objective="", selected=None, correction=None):
+def capture(root, stage, kind, objective="", selected=None, correction=None, provider=None):
     """Run spec parsing only against copied inputs. Preview never deploys a workflow."""
     if (
         kind not in ("design", "plan", "revise")
@@ -54,7 +55,7 @@ def capture(root, stage, kind, objective="", selected=None, correction=None):
         try:
             status = inspect(fd, root)
             receipt = read(fd, RECEIPT)
-            if status["state"] == "unknown":
+            if status["state"] == "unknown" and not status.get("boundWithoutEvidence"):
                 raise ValueError(status["detail"])
             if receipt is not None:
                 previous_plan = json.loads(receipt)
@@ -67,7 +68,7 @@ def capture(root, stage, kind, objective="", selected=None, correction=None):
                         raise ValueError("Restore the accepted plan receipt before review.")
                     approved = []
                     current = (read(fd, PLAN) or b"").decode()
-                    if not progress(fd, root, baseline, current, verified=approved):
+                    if not progress(fd, root, baseline, current, verified=approved)[0]:
                         if kind != "revise" or not approved:
                             raise ValueError(
                                 "Reconcile progress first. Use revision for changed pending work."
@@ -153,6 +154,10 @@ def capture(root, stage, kind, objective="", selected=None, correction=None):
     )
     limits.validate()
     names = {k: v.model for k, v in roles.items()}
+    if provider is not None:
+        if provider not in DIRECT:
+            raise ValueError("Choose a supported reviewer.")
+        names["reviewer"] = DIRECT[provider][2]
     if kind == "design":
         # Preserve the supplied snapshots only inside the approved evidence.
         # They do not imply access to the user's other conversation materials.
@@ -163,6 +168,7 @@ def capture(root, stage, kind, objective="", selected=None, correction=None):
         correction=digest(correction) if correction else None,
         files=files,
         roles=names,
+        provider=provider,
         limits=asdict(limits),
         objective=objective,
         inputs=digest(inputs),
@@ -172,6 +178,9 @@ def capture(root, stage, kind, objective="", selected=None, correction=None):
     )
     if kind != "design":
         summary["criteria"] = criteria
+        if original:
+            before, rows = normalize_existing(original)
+            summary["mapping"] = dict(tasks=rows, unmatched=unmatched(before, previous[-1]))
     summary["globalConfig"] = sha(
         (Path.home() / ".orchestra/config.json").read_bytes()
         if (Path.home() / ".orchestra/config.json").is_file()
@@ -181,16 +190,57 @@ def capture(root, stage, kind, objective="", selected=None, correction=None):
     return summary, spec, inputs, original
 
 
-def existing_plan(stage, original, session, record, summary):
-    """Review an existing plan as a whole, retaining task ownership and statuses."""
+def normalize_existing(original):
     from bob_tools.planfile.preflight import _normalize_to_constructed
-    from .review_policy import legacy_plan_digest
+    from bob_tools.planfile.milestones import phase_tasks
 
-    before = parse_plan(original.decode())
+    source = before = parse_plan(original.decode())
     try:
         validate_plan(before, constructed=True, require_acceptance=False)
     except PlanValidationError:
         before = _normalize_to_constructed(before)
+
+    def tasks(plan):
+        return [t for phase in plan.phases for t in phase_tasks(phase)]
+
+    mapping = []
+    for old, new in zip(tasks(source), tasks(before), strict=True):
+        if (
+            old.status != new.status
+            or old.text != new.text
+            or (old.task_id and old.task_id != new.task_id)
+        ):
+            raise ValueError("Normalize task identities manually before review.")
+        mapping.append(
+            dict(
+                line=old.line_number,
+                original=old.task_id,
+                normalized=new.task_id,
+                status=new.status.name,
+            )
+        )
+    return before, mapping
+
+
+def unmatched(candidate, record):
+    from bob_tools.planfile.milestones import phase_tasks
+
+    linked = {
+        v.strip('"')
+        for task in [t for phase in candidate.phases for t in phase_tasks(phase)]
+        for k, v in task.annotations
+        if k == "feat"
+    }
+    return [
+        row["requirement"]
+        for row in record["design"]["coverage"]
+        if row["requirement"] not in linked
+    ]
+
+
+def existing_plan(stage, original, session, record, summary, spec):
+    """Review an existing plan as a whole, retaining task ownership and statuses."""
+    before, mapping = normalize_existing(original)
     author, reviewer, criteria = design_plan._actors(stage)
     context = dict(
         original_plan=render_plan(before),
@@ -218,6 +268,13 @@ def existing_plan(stage, original, session, record, summary):
     required = dict.fromkeys(PLAN_CHECKS, True)
     required.update({c["id"]: c.get("required", True) for c in criteria})
     text = render_plan(candidate)
+    validate_plan(candidate, constructed=True, require_acceptance=False)
+    if not design_plan.check_plan_sanity(text, spec=spec).ok:
+        raise ValueError("Plan sanity checks failed. Inspect the phase order and requirements.")
+    missing = unmatched(candidate, record)
+    procedure = "revision" if summary["kind"] == "revise" else "adoption"
+    rules = plan_policy(procedure, criteria)
+    context.update(unmatched_requirements=missing, normalization=mapping)
     verdict = bounded_review.parse_object(
         session.call(
             "plan-review",
@@ -238,7 +295,9 @@ def existing_plan(stage, original, session, record, summary):
             design_digest=record["design_digest"],
             candidate=text,
             candidate_digest=digest(text),
-            policy_digest=legacy_plan_digest(criteria),
+            policy_digest=rules["rules"],
+            policy=rules,
+            mapping=dict(tasks=mapping, unmatched=missing),
             review=verdict,
             accepted=True,
             review_status="complete",
@@ -257,9 +316,15 @@ def generate(root, job, request, invoke=None):
         request.get("objective", ""),
         request.get("selected"),
         request.get("correction"),
+        request.get("provider"),
     )
     if summary["token"] != request["token"]:
         raise ValueError("Review inputs changed. Preview again.")
+
+    provider = summary["provider"]
+    key = os.environ.pop("BOB_REVIEW_KEY", None)
+    if provider and (request.get("paidApproval") != summary["token"] or (not key and not invoke)):
+        raise ValueError("Confirm the project, reviewer and metered input scope before starting.")
 
     def stopped():
         if (job / "stop").exists():
@@ -269,6 +334,11 @@ def generate(root, job, request, invoke=None):
         stopped()
         from bob_tools.models import review_provider
 
+        if provider and role is session.reviewer:
+            if invoke:
+                return invoke(work, role, prompt, timeout)
+            worker_identity.verify(request["build"], summary["kind"])
+            return direct_review(provider, key, prompt, timeout)
         review_provider(role)
         if role.model not in summary["roles"].values():
             raise ValueError("Model role changed. Preview again.")
@@ -283,20 +353,33 @@ def generate(root, job, request, invoke=None):
     from .revision_calls import RevisionSession
 
     session = RevisionSession(stage, invoke=guarded_call)
+    if provider:
+        from orchestra.config import RoleBinding
+
+        session.reviewer = RoleBinding(adapter=provider, model=summary["roles"]["reviewer"])
     session.correction = request.get("correction")
     doc, evidence = files_for(summary["kind"])
     if doc == DESIGN:
         record = software_design.ensure_design(stage, inputs, refresh=True, session=session)
+        state = json.loads((stage / STATE).read_text())
+        record = state["attempts"][-1]
+        record["log_path"] = "Bob private review " + job.name + " / " + session.current["id"]
+        if provider:
+            record["actors"]["reviewer"] = dict(
+                adapter=provider, model=summary["roles"]["reviewer"]
+            )
+        atomic_write_json(stage / STATE, state)
+        (stage / DESIGN).write_text(software_design.render_design(record))
         feedback = record["verdict"]["feedback"]
     else:
         record = software_design.require_design(stage, inputs)
         if original is None:
             design_plan.generate_design_plan(stage, inputs, record, spec, session)
         else:
-            existing_plan(stage, original, session, record, summary)
+            existing_plan(stage, original, session, record, summary, spec)
         receipt = json.loads((stage / RECEIPT).read_text())
-        receipt["policy"] = policy("plan", receipt["policy_digest"], summary["criteria"])
         receipt["actors"] = summary["roles"]
+        receipt["reviewer_provider"] = provider
         atomic_write_json(stage / RECEIPT, receipt)
         feedback = receipt["review"]["feedback"]
     stopped()
@@ -330,6 +413,7 @@ def generate(root, job, request, invoke=None):
         proposed=proposed,
         feedback=feedback[:6000],
         diff=diff,
+        mapping=receipt.get("mapping") if doc == PLAN else None,
         confirm=digest([summary, proposed]),
         state="ready",
     )
@@ -530,6 +614,7 @@ def command(request):
                 request.get("objective", ""),
                 request.get("selected"),
                 request.get("correction"),
+                request.get("provider"),
             )[0]
     job = Path(request["job"])
     if action == "apply":

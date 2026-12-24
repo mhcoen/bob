@@ -24,3 +24,22 @@ def test_startup_report_without_private_traceback(tmp_path):
     assert "example_dependency" in state["detail"]
     assert "private data" not in json.dumps(state)
     assert state["state"] == "failed"
+
+
+def test_matching_install_and_post_preview_change(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    env = tmp_path / ".venv"
+    monkeypatch.setattr(worker_identity.sys, "prefix", str(env))
+    packages = {}
+    for name in worker_identity.PACKAGES:
+        path = tmp_path / "packages" / name.replace("_", "-") / name / "__init__.py"
+        path.parent.mkdir(parents=True)
+        path.touch()
+        packages[name] = SimpleNamespace(origin=str(path))
+    monkeypatch.setattr(worker_identity.importlib.util, "find_spec", packages.get)
+    preview = worker_identity.describe(tmp_path)
+    assert worker_identity.verify(preview, "run")["digest"] == preview["digest"]
+    path.write_text("# modified after preview")
+    with pytest.raises(ValueError, match="Engine changed"):
+        worker_identity.verify(preview, "run")

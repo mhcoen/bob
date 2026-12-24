@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import urllib.request
+from bob_tools.models import independent, review_provider
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
@@ -14,8 +14,8 @@ from bob_tools.planfile import PlanValidationError, load, render_plan, save
 from bob_tools.planfile.milestones import MILESTONE_INSTRUCTIONS
 from mcloop.completion import pending_receipts, project_owner as mcloop_owner
 from mcloop.plan_revision import _snapshot, prepare_revision_owned
-from mcloop.task_review import _git, _safe_path, check_review_billing, load_policy
-from orchestra.config import RoleBinding
+from mcloop.task_review import _git, _safe_path
+from orchestra import billing
 
 from duplo.bounded_review import _invoke, parse_object
 from duplo.revision_calls import RevisionSession
@@ -90,40 +90,12 @@ def _context(root, plan, design, objective):
     }
 
 
-def _review_invoker(policy):
-    def invoke(root, role, prompt, timeout):
-        if role.adapter != "openrouter":
-            return _invoke(root, role, prompt, timeout)
-        check_review_billing(role.model, "https://openrouter.ai/api/v1", policy.api_key_env)
-        payload = {
-            "model": role.model,
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 3000,
-            "reasoning": {"effort": "low"},
-            "response_format": {"type": "json_object"},
-        }
-        request = urllib.request.Request(
-            "https://openrouter.ai/api/v1/chat/completions",
-            data=json.dumps(payload).encode(),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": "Bearer " + os.environ[policy.api_key_env],
-            },
-        )
-        with urllib.request.urlopen(request, timeout=min(timeout, 90)) as stream:
-            raw = stream.read(100_001)
-        if len(raw) > 100_000:
-            raise SoftwareDesignError("OpenRouter response exceeds 100000 bytes")
-        body = json.loads(raw)
-        log = root / f"openrouter-{uuid4().hex}.json"
-        atomic_write_json(log, body)
-        choice = body["choices"][0]
-        if choice.get("finish_reason") != "stop":
-            raise SoftwareDesignError(f"Incomplete OpenRouter response; see {log}")
-        print("OpenRouter usage: " + json.dumps(body.get("usage", {})), flush=True)
-        return choice["message"]["content"], log.name
-
-    return invoke
+def _native(root, role, prompt, timeout):
+    config = Path.home() / ".mcloop/config.json"
+    settings = json.loads(config.read_text()) if config.exists() else {}
+    if billing.mode(settings, review_provider(role)) != "subscription":
+        raise SoftwareDesignError("Revision requires native subscription billing.")
+    return _invoke(root, role, prompt, timeout)
 
 
 def _call(session, stage, role, instructions, context):
@@ -144,7 +116,7 @@ def _review(session, stage, reviewer, context):
         try:
             review = parse_object(output)
             try:
-                _validate_review(review, CHECKS)
+                _validate_review(review, context["checks"])
             except SoftwareDesignError as exc:
                 if "Malformed whole-plan review" in str(exc):
                     raise
@@ -155,7 +127,9 @@ def _review(session, stage, reviewer, context):
                 + str(exc)
                 + ". Return exactly decision, checks and feedback with every required check."
             )
-    raise SoftwareDesignError("GLM returned malformed review data twice; responses are preserved")
+    raise SoftwareDesignError(
+        "Reviewer returned malformed review data twice; responses are preserved"
+    )
 
 
 def _fresh(root, snapshot, original):
@@ -182,17 +156,31 @@ def generate_revision(
         original = (root / "PLAN.md").read_text()
         plan = load(root / "PLAN.md")
         snapshot = _snapshot(root)
-        author, _, _ = _actors(root)
-        policy = load_policy(root)
-        if (
-            not policy.enabled
-            or not policy.model.startswith("z-ai/glm")
-            or (policy.base_url.rstrip("/") != "https://openrouter.ai/api/v1")
-        ):
-            raise SoftwareDesignError(
-                "Configure task_review with a GLM model and https://openrouter.ai/api/v1"
-            )
-        reviewer = RoleBinding(adapter="openrouter", model=policy.model)
+        author, reviewer, criteria = _actors(root)
+        independent(author, reviewer)
+        from .review_status import inspect, read, sha, PLAN_CHECKS
+        from .review_policy import plan_policy
+
+        fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            prior = read(fd, ".duplo/design-plan.json")
+            state_before = inspect(fd, root)
+            if (
+                prior is not None
+                or read(fd, ".duplo/reviewed-plan") is not None
+                or state_before.get("boundWithoutEvidence")
+            ) and state_before["state"] != "current":
+                raise SoftwareDesignError("Restore or review the existing plan before revision.")
+        finally:
+            os.close(fd)
+        required = dict(CHECKS)
+        if prior:
+            from .design_command import prepare_inputs
+
+            spec, inputs = prepare_inputs(root)
+            require_design(root, inputs)
+            required.update(dict.fromkeys(PLAN_CHECKS, True))
+            required.update({c["id"]: c.get("required", True) for c in criteria})
         limits = {
             "max_calls": 4,
             "max_prompt_bytes": max_input_bytes,
@@ -206,7 +194,9 @@ def generate_revision(
                 "plan": original,
                 "objective": objective,
                 "author": asdict(author),
-                "reviewer": policy.model,
+                "reviewer": asdict(reviewer),
+                "criteria": criteria,
+                "baseline": sha(prior),
                 "limits": limits,
                 "design": record["design_digest"],
                 "implementation": Path(__file__).read_text()
@@ -249,7 +239,7 @@ def generate_revision(
             return Path(state["receipt"])
         context = _context(root, plan, record["design"], objective)
         atomic_write_json(attempt / "context.json", context)
-        session = RevisionSession(attempt, invoke=_review_invoker(policy))
+        session = RevisionSession(attempt, invoke=_native)
         feedback = ""
         previous = None
         for round_number in range(2):
@@ -261,6 +251,13 @@ def generate_revision(
             try:
                 edits = parse_object(output)
                 candidate = apply_edits(plan, edits)
+                if prior:
+                    from .design_plan import check_plan_sanity
+                    from bob_tools.planfile.milestones import validate_milestones
+
+                    validate_milestones(candidate, required=True)
+                    if not check_plan_sanity(render_plan(candidate), spec=spec).ok:
+                        raise ValueError("Whole plan failed sanity checks.")
             except (ValueError, StateError, PlanValidationError, TypeError, KeyError) as exc:
                 feedback = "Structural validation failed: " + str(exc)
                 atomic_write_json(attempt / f"validation-{round_number}.json", {"error": feedback})
@@ -271,11 +268,18 @@ def generate_revision(
                 session,
                 f"review-{round_number}",
                 reviewer,
-                {**context, "proposed_edits": edits, "checks": CHECKS},
+                {
+                    **context,
+                    "proposed_edits": edits,
+                    "candidate": render_plan(candidate),
+                    "criteria": criteria,
+                    "checks": required,
+                    **({"accepted_design": record["design"], "inputs": inputs} if prior else {}),
+                },
             )
             atomic_write_json(attempt / f"review-{round_number}.json", review)
             try:
-                _validate_review(review, CHECKS)
+                _validate_review(review, required)
             except SoftwareDesignError as exc:
                 feedback = json.dumps(review) + "\n" + str(exc)
                 continue
@@ -288,6 +292,36 @@ def generate_revision(
                 attempt / f"candidate-{round_number}.md",
                 revision_id=state["stage_id"],
             )
+            if prior:
+                staged = json.loads(receipt.read_text())
+                text = (receipt.parent / "PLAN.md").read_text()
+                rules = plan_policy("revision", criteria)
+                staged["duplo"] = dict(
+                    previous=sha(prior),
+                    design=sha((root / ".duplo/software-design.json").read_bytes()),
+                    receipt=dict(
+                        schema_version=1,
+                        design_digest=record["design_digest"],
+                        candidate=text,
+                        candidate_digest=_digest(text),
+                        policy_digest=rules["rules"],
+                        policy=rules,
+                        actors=dict(author=author.model, reviewer=reviewer.model),
+                        accepted=True,
+                        review=dict(
+                            review,
+                            checks={
+                                k: v
+                                for k, v in review["checks"].items()
+                                if k in PLAN_CHECKS or k in {c["id"] for c in criteria}
+                            },
+                        ),
+                        review_status="complete",
+                        review_budget_id=session.current["id"],
+                        previous_plan=sha(original.encode()),
+                    ),
+                )
+                atomic_write_json(receipt, staged)
             # Keep provenance beside the staged candidate, where apply consumes it.
             atomic_write_json(
                 receipt.parent / "generation.json",
@@ -304,7 +338,7 @@ def generate_revision(
                     "\nGenerated by Duplo from the stopped project checkpoint.\n\n"
                     + edits["rationale"]
                     + "\n\n"
-                    + f"Generation and GLM review: {attempt}\n"
+                    + f"Generation and independent review: {attempt}\n"
                 )
             state.update(status="accepted", receipt=str(receipt))
             atomic_write_json(state_path, state)

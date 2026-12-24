@@ -14,6 +14,8 @@ class RevisionSession(ReviewSession):
     def call(self, stage, role, instructions, context):
         import json
 
+        if stage in ("design-review", "plan-review") and getattr(self, "reviewer", None):
+            role = self.reviewer
         if getattr(self, "correction", None):
             context = {**context, "previous_attempt": self.correction}
             instructions += (
@@ -53,3 +55,40 @@ class RevisionSession(ReviewSession):
             record.update(status="failed", error=type(exc).__name__ + ": " + str(exc))
             self.save()
             raise
+
+
+# A one-attempt desktop approval. Never use repository provider URLs,
+# proxy settings, redirects or alternative credentials here.
+DIRECT = {
+    "deepseek": ("api.deepseek.com", "/chat/completions", "deepseek-v4-pro"),
+    "moonshot": ("api.moonshot.ai", "/v1/chat/completions", "kimi-k3.1-pro"),
+}
+
+
+def direct_review(provider, key, prompt, timeout):
+    import json
+    import http.client
+
+    if not key or provider not in DIRECT:
+        raise SoftwareDesignError("The selected reviewer needs its own provider key.")
+    host, path, model = DIRECT[provider]
+    client = http.client.HTTPSConnection(host, timeout=timeout)
+    try:
+        client.request(
+            "POST",
+            path,
+            json.dumps(dict(model=model, messages=[dict(role="user", content=prompt)])),
+            {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        )
+        response = client.getresponse()
+        if response.status != 200:
+            raise SoftwareDesignError(f"{provider} review failed (HTTP {response.status}).")
+        data = json.loads(response.read(2 << 20))
+        choice = data["choices"][0]
+        if choice.get("finish_reason") != "stop" or not isinstance(
+            choice["message"]["content"], str
+        ):
+            raise SoftwareDesignError("Incomplete review. Inspect the call before retrying.")
+        return choice["message"]["content"], provider + "/" + str(data.get("id", ""))[:100]
+    finally:
+        client.close()

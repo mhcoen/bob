@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from pathlib import Path
 
 from bob_tools.json_state import atomic_write_json, read_json_object
 from bob_tools.planfile import render_plan, save, validate_plan
@@ -101,14 +100,16 @@ def generate_design_plan(root, inputs, record, spec, session):
         if criterion["id"] in required:
             raise SoftwareDesignError("Plan criterion duplicates a built-in check.")
         required[criterion["id"]] = criterion.get("required", True)
-    policy = _digest({"implementation": Path(__file__).read_text(), "criteria": criteria})
+    from .review_policy import plan_policy, plan_procedure
+
+    policy = plan_policy("generation", criteria)
     if receipt is not None:
         if (
             type(receipt.get("schema_version")) is not int
             or receipt.get("schema_version") != 1
             or type(receipt.get("accepted")) is not bool
             or receipt.get("design_digest") != record["design_digest"]
-            or receipt.get("policy_digest") != policy
+            or plan_procedure(receipt, criteria) not in ("generation", "legacy generation")
         ):
             raise SoftwareDesignError("Plan receipt belongs to different inputs or review policy.")
         if not isinstance(receipt.get("candidate"), str):
@@ -152,7 +153,8 @@ def generate_design_plan(root, inputs, record, spec, session):
         receipt = {
             "schema_version": 1,
             "design_digest": record["design_digest"],
-            "policy_digest": policy,
+            "policy_digest": policy["rules"],
+            "policy": policy,
             "candidate": render_plan(plan),
             "candidate_digest": _digest(render_plan(plan)),
             "accepted": False,

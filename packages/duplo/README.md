@@ -1038,16 +1038,16 @@ an early executable scaffold and integration milestones for the remaining phases
 Use `--objective "..."` for a different revision objective within the accepted design.
 The command generates a proposal itself; a hand-written candidate is unnecessary.
 
-The configured `plan_author.proposer` authors task operations. GLM reviews them
-through OpenRouter, using the project's enabled `task_review` configuration and
-`OPENROUTER_API_KEY`. The author must use a text adapter. No implementation agent
-runs, and the active PLAN.md remains unchanged. The command prints the staged
-proposal and the exact `mcloop revise-plan --apply ...` command.
+The configured plan author proposes task operations. The independent plan
+reviewer uses the other native subscription provider. Both roles use text
+adapters. The command prints the staged proposal and the exact McLoop apply
+command. The active plan stays unchanged until you apply the revision.
 
-The author receives the current plan, specification, selected design sections and
-all decision choices, source paths and completion summaries. Full source, raw test
-logs, decision rationale and consequences are not included. This review concerns
-sequencing under those stated limits; it is not implementation acceptance.
+The author receives the plan, specification, design choices, source paths
+and completion summaries. For a managed plan, review also includes the
+accepted design inputs, full proposed plan and project criteria. Applying
+that proposal installs the revision receipt alongside the revised plan.
+An interrupted apply can resume with the same receipt.
 
 An attempt permits at most four model calls: drafting, review and one correction
 with review. Structural failures also consume the correction round. Completed

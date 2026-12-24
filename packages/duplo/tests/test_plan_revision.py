@@ -3,7 +3,6 @@
 import json
 import subprocess
 from copy import deepcopy
-from types import SimpleNamespace
 
 import pytest
 from bob_tools.json_state import StateError
@@ -63,16 +62,10 @@ def project(tmp_path, monkeypatch, real_local_git):
     monkeypatch.setattr(
         revision,
         "_actors",
-        lambda root: (RoleBinding(adapter="codex_text", model="author"), None, []),
-    )
-    monkeypatch.setattr(
-        revision,
-        "load_policy",
-        lambda root: SimpleNamespace(
-            enabled=True,
-            model="z-ai/glm-test",
-            base_url="https://openrouter.ai/api/v1",
-            api_key_env="OPENROUTER_API_KEY",
+        lambda root: (
+            RoleBinding(adapter="codex_text", model="gpt-5"),
+            RoleBinding(adapter="claude_code_text", model="fable"),
+            [],
         ),
     )
     return tmp_path
@@ -129,7 +122,7 @@ def install(monkeypatch, outputs):
             result = result()
         return json.dumps(result), "model.log"
 
-    monkeypatch.setattr(revision, "_review_invoker", lambda policy: invoke)
+    monkeypatch.setattr(revision, "_native", invoke)
     return calls
 
 
@@ -141,7 +134,7 @@ def test_generates_reviewed_candidate_without_changing_active_plan(project, monk
     candidate = load(receipt.parent / "PLAN.md")
     assert candidate.phases[0].tasks[0] == load(project / "PLAN.md").phases[0].tasks[0]
     assert candidate.phases[0].tasks[-1].task_id == "T-000003"
-    assert calls[1][0].adapter == "openrouter"
+    assert calls[1][0].adapter == "claude_code_text"
     assert "T-000001" in calls[1][1] and "[x]" in calls[1][1]
     assert revision.generate_revision(project) == receipt
     assert len(calls) == 2
@@ -249,32 +242,66 @@ def test_malformed_review_is_corrected_without_reauthoring(project, monkeypatch)
     calls = install(monkeypatch, [proposal(project), {"decision": "accept"}, verdict()])
     receipt = revision.generate_revision(project)
     assert receipt.exists()
-    assert [role.adapter for role, _ in calls] == ["codex_text", "openrouter", "openrouter"]
+    assert [role.adapter for role, _ in calls] == [
+        "codex_text",
+        "claude_code_text",
+        "claude_code_text",
+    ]
 
 
-def test_openrouter_request_uses_glm_and_records_accounting(tmp_path, monkeypatch):
-    import io
+def test_reject_same_provider(project, monkeypatch):
+    actor = RoleBinding(adapter="codex_text", model="gpt-5")
+    monkeypatch.setattr(revision, "_actors", lambda root: (actor, actor, []))
+    with pytest.raises(ValueError, match="different provider"):
+        revision.generate_revision(project)
 
-    policy = SimpleNamespace(api_key_env="TEST_REVISION_KEY")
-    monkeypatch.setenv("TEST_REVISION_KEY", "fixture-key")
-    body = {
-        "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(verdict())}}],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 20, "cost": 0.001},
-    }
-    captured = []
 
-    def request(req, timeout):
-        captured.append((req, timeout))
-        return io.BytesIO(json.dumps(body).encode())
+def test_staged_managed_revision_remains_current(tmp_path, monkeypatch, real_local_git):
+    import os
+    from test_desktop_review import prepare, stage, plans, dr
+    from mcloop.plan_revision import apply_revision
+    from duplo.review_status import inspect
 
-    monkeypatch.setattr(revision.urllib.request, "urlopen", request)
-    result, path = revision._review_invoker(policy)(
-        tmp_path, RoleBinding(adapter="openrouter", model="z-ai/glm-test"), "Review", 300
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = prepare(tmp_path, monkeypatch)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Initial",
+        ],
+        cwd=root,
+        check=True,
     )
-    req, timeout = captured[0]
-    assert req.full_url == "https://openrouter.ai/api/v1/chat/completions"
-    payload = json.loads(req.data)
-    assert payload["model"] == "z-ai/glm-test" and payload["max_tokens"] == 3000
-    assert timeout == 90
-    assert json.loads((tmp_path / path).read_text())["usage"] == body["usage"]
-    assert json.loads(result)["decision"] == "accept"
+    for kind in ("design", "plan"):
+        job, result = stage(tmp_path, root, kind, None if kind == "design" else plans)
+        dr.apply(root, job, result, result["confirm"])
+    plan = root / "PLAN.md"
+    fixture = {"plan": json.loads((root / dr.RECEIPT).read_text())}
+    edits = dict(
+        base_sha256=plan_hash(load(plan)),
+        rationale="Clarify setup",
+        operations=[
+            dict(op="update", id="T-000001", task=dict(text="Establish tested build settings"))
+        ],
+    )
+    decision = verdict()
+    decision["checks"].update(fixture["plan"]["review"]["checks"])
+    install(monkeypatch, [edits, decision])
+    receipt = revision.generate_revision(root)
+    assert plan.read_text() == fixture["plan"]["candidate"]
+    apply_revision(plan, receipt)
+    fd = os.open(root, os.O_RDONLY)
+    try:
+        result = inspect(fd, root)
+        assert result["state"] == "current", result
+        assert result["procedure"] == "revision"
+    finally:
+        os.close(fd)

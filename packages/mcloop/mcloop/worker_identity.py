@@ -21,7 +21,7 @@ def source(base):
         if not (root / "__init__.py").is_file():
             raise ValueError("Missing engine package: " + name)
         for item in sorted(root.rglob("*")):
-            if item.suffix in (".py", ".orc", ".json", ".md") and item.is_file():
+            if item.suffix in (".py", ".orc", ".txt", ".json", ".md") and item.is_file():
                 h.update(str(item.relative_to(base)).encode() + b"\0")
                 h.update(hashlib.sha256(item.read_bytes()).digest())
     return h.hexdigest()
@@ -92,6 +92,10 @@ except Exception as error:
     if isinstance(error,ModuleNotFoundError) and re.fullmatch(
             '[A-Za-z0-9_.]{1,90}',error.name or ''):
         detail='Worker did not start. Missing module: '+error.name
+    elif isinstance(error,ImportError):
+        detail='Engine import failed. Reinstall matching dependencies and rebuild Bob.'
+    elif isinstance(error,SyntaxError):
+        detail='Engine syntax error. Check the Python version and rebuild Bob.'
     elif isinstance(error,ValueError) and str(error).startswith((
             'Engine changed.', 'Unexpected engine location',
             'Wrong McLoop worker','Missing installed package')):

@@ -20,12 +20,12 @@ detects new files and appends tasks for anything missing.
 
 Crash handlers are installed by the CLI main entry only. Library imports leave host handlers alone.
 
-- `review_policy.py` owns versioned receipt fingerprints and the pure design renderer.
-- `review_status.py` verifies published evidence and progress offline using directory descriptors.
+- `review_policy.py` owns versioned receipt fingerprints and the pure design renderer. Plan rules distinguish generation, adoption and revision. legacy_plan_v1.txt is immutable fingerprint input, never executed.
+- `review_status.py` verifies published evidence and progress offline using directory descriptors and a bounded cache of verified transition digests.
 
 - `plan_revision.py`: Implements `duplo revise-plan` from a stopped project.
   Reads accepted design evidence and completion summaries, obtains task edits
-  from the configured plan author, and reviews through GLM on OpenRouter.
+  from the configured plan author, and uses independent subscription review. Managed revisions carry the replacement receipt through staged apply.
   Holds both project locks and stages only accepted, current candidates through
   McLoop's revision API. Reuses completed responses after interruption.
 - `revision_edits.py`: Converts bounded JSON operations into a typed candidate.
@@ -679,3 +679,5 @@ When something crashes or behaves unexpectedly, find and read the
 actual error output first. Check crash reports, stderr, log files,
 tracebacks. Do not guess from source code alone. After fixing,
 reproduce the failure and verify it is gone.
+
+Revision calls record actual actors. Direct DeepSeek or Moonshot review requires per-attempt project approval in the desktop worker.

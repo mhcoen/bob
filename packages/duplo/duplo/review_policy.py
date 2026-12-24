@@ -97,7 +97,7 @@ def render_design(record: dict) -> str:
 
 
 def legacy_plan_digest(criteria):
-    source = Path(__file__).with_name("design_plan.py").read_text()
+    source = Path(__file__).with_name("legacy_plan_v1.txt").read_text()
     if hashlib.sha256(source.encode()).hexdigest() != PLAN_V1_SOURCE:
         raise ValueError("Unknown whole-plan validation policy")
     return digest({"implementation": source, "criteria": criteria})
@@ -113,3 +113,37 @@ def compatible(record, kind, fingerprint, criteria=None):
     if "policy" in record and record["policy"] != expected:
         return False
     return record.get("policy_digest") == fingerprint
+
+
+# The source snapshot is data, never imported. Bump only the affected rule
+# when a procedure changes. Shared validation has its own version.
+PROCEDURES = {"generation": 1, "adoption": 1, "revision": 1}
+VALIDATION_VERSION = 1
+
+
+def plan_policy(procedure, criteria):
+    rules = dict(
+        procedure=procedure,
+        revision=PROCEDURES[procedure],
+        validation=VALIDATION_VERSION,
+        criteria=digest(criteria),
+    )
+    return dict(kind="plan", version=2, rules=digest(rules), **rules)
+
+
+def plan_procedure(receipt, criteria):
+    proposed = receipt.get("policy", {})
+    if proposed.get("version") == 2:
+        name = proposed.get("procedure")
+        if name not in PROCEDURES or proposed != plan_policy(name, criteria):
+            return None
+        if ("previous_plan" in receipt) != (name != "generation"):
+            return None
+        if receipt.get("policy_digest") == proposed["rules"]:
+            return name
+    elif "previous_plan" not in receipt and compatible(
+        receipt, "plan", legacy_plan_digest(criteria), criteria
+    ):
+        return "legacy generation"
+    # Old existing-plan receipts cannot distinguish adoption from revision.
+    return None

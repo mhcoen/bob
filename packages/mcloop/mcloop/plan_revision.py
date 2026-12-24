@@ -190,7 +190,14 @@ def apply_revision(plan_path: Path, receipt_path: Path) -> None:
     directory = (root / ".mcloop/plan-revisions").resolve()
     if not receipt_path.is_relative_to(directory) or receipt_path.name != "receipt.json":
         raise StateError("Apply a receipt from this project's .mcloop/plan-revisions directory")
-    with project_owner(root):
+    from contextlib import nullcontext
+
+    owner = nullcontext()
+    if (root / ".duplo/design-plan.json").exists():
+        from duplo.file_ops import project_owner as design_owner
+
+        owner = design_owner(root)
+    with owner, project_owner(root):
         if pending_receipts(root):
             raise StateError("Resolve outstanding completions with mcloop recover before revising")
         record = json.loads(receipt_path.read_text())
@@ -221,7 +228,40 @@ def apply_revision(plan_path: Path, receipt_path: Path) -> None:
         after = parse_plan(proposed)
         validate_revision(parse_plan(original), after)
         current = plan_path.read_text()
+        evidence = record.get("duplo")
+        target = root / ".duplo/design-plan.json"
+        if evidence:
+            import os
+
+            from duplo.review_policy import digest, plan_procedure
+            from duplo.review_status import criteria_for
+
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                policy = plan_procedure(evidence["receipt"], criteria_for(fd))
+            finally:
+                os.close(fd)
+            if (
+                policy != "revision"
+                or target.is_symlink()
+                or evidence["receipt"]["candidate_digest"] != digest(proposed)
+                or evidence["receipt"]["candidate"] != proposed
+                or evidence["design"] != _hash((root / ".duplo/software-design.json").read_bytes())
+                or (
+                    _hash(target.read_bytes()) != evidence["previous"]
+                    and not (
+                        record["status"] in ("applying", "applied")
+                        and current == proposed
+                        and json.loads(target.read_text()) == evidence["receipt"]
+                    )
+                )
+            ):
+                raise StateError("Review evidence changed. Prepare the revision again.")
+        elif target.exists() or (root / ".duplo/reviewed-plan").exists():
+            raise StateError("Use a reviewed Duplo revision for this managed plan.")
         if current == proposed and record["status"] in {"applying", "applied"}:
+            if evidence and record["status"] == "applying":
+                atomic_write_json(target, evidence["receipt"])
             record["status"] = "applied"
             atomic_write_json(receipt_path, record)
             return
@@ -236,6 +276,8 @@ def apply_revision(plan_path: Path, receipt_path: Path) -> None:
             return after
 
         update(plan_path, replace)
+        if evidence:
+            atomic_write_json(target, evidence["receipt"])
         record["status"] = "applied"
         atomic_write_json(receipt_path, record)
 
