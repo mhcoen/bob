@@ -1,3 +1,5 @@
+import gzip
+import io
 import socket
 from pathlib import Path
 import ssl
@@ -62,7 +64,12 @@ def test_order_and_limits():
     result, seen = exercise(
         {"/": ["/missing", "/blocked", "/extra"], "/missing": st.Response(404, {}, b"")}, pages=3
     )
-    assert len(seen) == 2 and result["progress"]["failed"] == 2
+    assert [urlsplit(x).path for x in seen] == ["/", "/missing", "/extra"]
+    assert result["progress"]["attempts"] == 3
+    assert result["progress"]["failed"] == result["progress"]["skipped"] == 1
+    assert (
+        dict(url=CFG["url"] + "blocked", reason="Disallowed by robots rules") in result["issues"]
+    )
     assert result["state"] == "partial"
     assert exercise({}, stop=lambda: True)[0]["state"] == "stopped"
 
@@ -147,7 +154,8 @@ def test_schema():
             sc.options(dict(CFG, **{field: True}))
 
 
-def test_direct_socket_and_tls(tmp_path, monkeypatch):
+@pytest.mark.parametrize("host", ["example.org", "mismatch.invalid"])
+def test_direct_socket_and_tls(tmp_path, monkeypatch, host):
     # Only the test process supplies a loopback endpoint and a private CA.
     cert = tmp_path / "cert.pem"
     key = tmp_path / "key.pem"
@@ -187,15 +195,29 @@ def test_direct_socket_and_tls(tmp_path, monkeypatch):
         requests = []
 
         def serve():
-            with server.wrap_socket(listener.accept()[0], server_side=True) as conn:
+            try:
+                tls = server.wrap_socket(listener.accept()[0], server_side=True)
+            except ssl.SSLError:
+                if host == "example.org":
+                    raise
+                return
+            with tls as conn:
                 requests.append(conn.recv(4096))
                 conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntest")
 
         thread = threading.Thread(target=serve)
         thread.start()
-        assert st.direct(CFG["url"], lambda: None, lambda *args: None).body == b"test"
-        thread.join()
-        assert b"Host: example.org" in requests[0]
+        try:
+            if host == "example.org":
+                assert st.direct(CFG["url"], lambda: None, lambda *args: None).body == b"test"
+                assert b"Host: example.org" in requests[0]
+            else:
+                with pytest.raises(ssl.SSLCertVerificationError, match="mismatch"):
+                    st.direct(f"https://{host}/", lambda: None, lambda *args: None)
+                assert not requests
+        finally:
+            thread.join(5)
+            assert not thread.is_alive()
 
 
 def test_limits_policy_and_character_conflicts():
@@ -240,3 +262,149 @@ def test_cancellation_while_waiting():
         CFG, lambda: any(e["delay"] == 5 for e in events), events.append, request=request
     )
     assert result["state"] == "stopped" and len(seen) == 1
+
+
+def test_robots_skip_without_false_partial_and_after_redirect():
+    result, seen = exercise({"/": ["/blocked", "/extra"]}, pages=2)
+    assert result["state"] == "complete"
+    assert seen == [CFG["url"], CFG["url"] + "extra"]
+    assert result["progress"]["attempts"] == 2
+    assert result["progress"]["skipped"] == 1
+    result, seen = exercise(
+        {"/": ["/first", "/extra"], "/first": st.Response(302, {"location": "/blocked"}, b"")},
+        pages=2,
+    )
+    assert seen == [CFG["url"], CFG["url"] + "first"]
+    assert result["progress"]["attempts"] == 2
+    assert result["progress"]["skipped"] == 1 and result["progress"]["remaining"] == 1
+    assert result["issues"][0]["url"].endswith("/blocked")
+    result, seen = exercise({}, url=CFG["url"] + "blocked")
+    assert not seen and not result["progress"]["attempts"]
+    assert result["state"] == "failed" and result["progress"]["skipped"] == 1
+
+
+def test_diagnostics_are_sampled_and_rejected_addresses_are_private():
+    result, _ = exercise({"/": [f"https://other.invalid/{i}" for i in range(120)]})
+    assert result["progress"]["skipped"] == 120 and len(result["issues"]) == 80
+    result, _ = exercise({"/": ["/private?token=redacted-value"]})
+    assert result["progress"]["skipped"] == 1
+    assert result["issues"] == [dict(url="", reason="Unsupported address")]
+    assert "redacted-value" not in repr(result["issues"])
+
+
+@pytest.mark.parametrize("hops", [5, 6])
+def test_redirect_limit_is_independent_of_attempts(hops):
+    graph = {
+        ("/" if not n else f"/{n}"): st.Response(302, {"location": f"/{n + 1}"}, b"")
+        for n in range(hops)
+    }
+    result, seen = exercise(graph, pages=1)
+    assert len(seen) == 6 and result["progress"]["attempts"] == 1
+    if hops == 5:
+        assert result["pages"][0]["url"].endswith("/5")
+    else:
+        assert result["state"] == "failed" and "redirect" in result["issues"][0]["reason"]
+
+
+@pytest.mark.parametrize("location", ["/rules", "https://outside.invalid/rules", "/robots.txt"])
+def test_robots_redirect_policy(location):
+    visited = []
+    now = [0.0]
+
+    def request(url, check, account):
+        visited.append(url)
+        if url.endswith("/robots.txt"):
+            return st.Response(302, {"location": location}, b"")
+        assert url == CFG["url"] + "rules"
+        return st.Response(200, {}, b"User-agent: *\nDisallow: /")
+
+    result = ds.crawl(
+        CFG,
+        lambda: False,
+        lambda p: None,
+        request=request,
+        clock=lambda: now[0],
+        sleep=lambda n: now.__setitem__(0, now[0] + n),
+    )
+    assert result["state"] == "failed"
+    assert visited == [CFG["url"] + "robots.txt"] * (6 if location == "/robots.txt" else 1) + (
+        [CFG["url"] + "rules"] if location == "/rules" else []
+    )
+    assert result["progress"]["attempts"] == 0
+
+
+def stream(monkeypatch, body, encoding, network):
+    # The HTTP parser, read loop, decoder and budget are production code.
+    class Connection:
+        def makefile(self, mode):
+            return io.BytesIO(
+                (
+                    f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n"
+                    f"Content-Encoding: {encoding}\r\n\r\n"
+                ).encode()
+                + body
+            )
+
+        def sendall(self, data):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(st, "connect", lambda *args: Connection())
+    return st.direct("http://example.org/", network.check, network.account)
+
+
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+def test_response_limit(monkeypatch, encoding):
+    network = st.Network(15, lambda: False, lambda *a: None)
+    encode = gzip.compress if encoding == "gzip" else lambda x: x
+    raw = b"x" * (2 * st.MIB)
+    assert stream(monkeypatch, encode(raw), encoding, network).body == raw
+    with pytest.raises(st.Denied, match="too large"):
+        stream(monkeypatch, encode(raw + b"x"), encoding, network)
+
+
+@pytest.mark.parametrize("compressed", [True, False])
+def test_job_limit(monkeypatch, compressed):
+    network = st.Network(15, lambda: False, lambda *a: None)
+    raw = b"a" * (2 * st.MIB)
+    for _ in range(10):
+        stream(
+            monkeypatch,
+            gzip.compress(raw) if compressed else raw,
+            "gzip" if compressed else "identity",
+            network,
+        )
+    assert network.decoded == 20 * st.MIB
+    assert network.received <= network.decoded
+    with pytest.raises(st.Halt, match="transfer limit"):
+        stream(monkeypatch, b"b", "identity", network)
+    # Exercise the wire limit separately, even when decoding is smaller.
+    network = st.Network(15, lambda: False, lambda *a: None)
+    network.account(20 * st.MIB, 1)
+    with pytest.raises(st.Halt, match="transfer limit"):
+        network.account(1, 0)
+
+
+def test_stop_mid_body(monkeypatch):
+    network = st.Network(15, lambda: network.received > 0, lambda *a: None)
+    with pytest.raises(st.Halt, match="Stopped"):
+        stream(monkeypatch, b"x" * st.MIB, "identity", network)
+    assert 0 < network.received < st.MIB
+
+
+def test_dependencies_checked_before_network(monkeypatch):
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "0.1")
+    monkeypatch.setattr(ds, "timed_request", lambda *args: pytest.fail("unexpected request"))
+    with pytest.raises(ValueError, match="dependencies"):
+        ds.run(
+            dict(
+                protocol=1,
+                operation="scrape",
+                settings=CFG,
+                build=worker_identity.manifest(Path(__file__).resolve().parents[3], None, None),
+            ),
+            lambda: False,
+            lambda p: None,
+        )

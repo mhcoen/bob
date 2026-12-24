@@ -17,7 +17,7 @@ from bs4 import BeautifulSoup, NavigableString, Comment
 
 from . import fetcher
 from .site_contract import LIMIT, PROTOCOL, clean, digest, encoded, options
-from .site_transport import Denied, Halt, Network, Redirect, Response, direct, origin
+from .site_transport import Denied, Halt, Network, Redirect, Response, RobotsDenied, direct, origin
 
 
 def decode(body, content_type):
@@ -166,9 +166,12 @@ def crawl(settings, stop, emit, **network_args):
                 frontier.append((0, url, level))
                 reason = "Page limit reached"
                 break
-            report.update(attempts=report["attempts"] + 1, depth=level)
+
+            def charge(depth=level):
+                report.update(attempts=report["attempts"] + 1, depth=depth)
+
             try:
-                final, reply = net.page(url, level == 0)
+                final, reply = net.page(url, level == 0, charge)
                 if not level:
                     scope = origin(final)
                 if final in read:
@@ -190,7 +193,8 @@ def crawl(settings, stop, emit, **network_args):
                     try:
                         target = clean(link)
                     except (ValueError, UnicodeError):
-                        report["skipped"] += 1
+                        # The rejected address can contain private query material.
+                        issue("", "Unsupported address")
                         continue
                     if target in seen:
                         continue
@@ -216,6 +220,8 @@ def crawl(settings, stop, emit, **network_args):
                 if not level:
                     return dict(state="redirect", destination=str(exc), progress=report)
                 issue(str(exc), "Separate site")
+            except RobotsDenied as exc:
+                issue(str(exc), "Disallowed by robots rules")
             except Denied as exc:
                 issue(url, str(exc), "failed")
             except (ValueError, LookupError, RecursionError, OverflowError):
@@ -244,6 +250,24 @@ def crawl(settings, stop, emit, **network_args):
     )
 
 
+class ReaderUnavailable(ValueError):
+    """The local installation cannot run a reader job."""
+
+
+def reader_dependencies():
+    """Check the reader's declared runtime minima before any site access."""
+    from importlib.metadata import version
+    from packaging.version import Version
+
+    versions = {}
+    for name, minimum in (("httpx", "0.27"), ("beautifulsoup4", "4.12"), ("lxml", "5.0")):
+        installed = version(name)
+        if Version(installed) < Version(minimum):
+            raise ReaderUnavailable("Update the Bob reader dependencies.")
+        versions[name] = installed
+    return versions
+
+
 def selftest():
     # No caller-controlled page, host, transport or configuration.
     def fixture(url, check, account):
@@ -268,17 +292,17 @@ def selftest():
     )
     if (
         len(result["pages"]) != 2
-        or result["progress"]["failed"] != 1
+        or result["progress"]["failed"] != 0
+        or result["progress"]["skipped"] != 1
+        or result["progress"]["attempts"] != 2
         or "Sample import" not in result["pages"][1]["text"]
     ):
         raise ValueError("Self-test failed")
-    from importlib.metadata import version
-
     return dict(
         state="simulated",
         pages=2,
         python=sys.version.split()[0],
-        dependencies={k: version(k) for k in ("httpx", "lxml", "beautifulsoup4")},
+        dependencies=reader_dependencies(),
     )
 
 
@@ -296,7 +320,11 @@ def run(packet, stop, emit):
     op = packet["operation"]
     if type(packet["protocol"]) is not int or packet["protocol"] != PROTOCOL:
         raise ValueError("Incompatible website packet.")
-    worker_identity.verify(packet["build"], op)
+    try:
+        worker_identity.verify(packet["build"], op)
+        reader_dependencies()
+    except (ValueError, OSError, ImportError) as exc:
+        raise ReaderUnavailable("Check the matching engine and reader dependencies.") from exc
     if op == "scrape-selftest" and set(packet) == {"operation", "protocol", "build"}:
         return selftest()
     if op != "scrape" or set(packet) != {"operation", "protocol", "build", "settings"}:
@@ -329,6 +357,12 @@ def worker():
             raise ValueError("Request too large")
         packet = json.loads(raw)
         result = run(packet, Path("stop").exists, lambda p: write("progress", p))
+    except ReaderUnavailable:
+        result = dict(
+            state="failed",
+            startup=True,
+            reason="The website reader could not start. Install the matching Bob engine and dependencies.",
+        )
     except Exception:
         result = dict(
             state="failed",

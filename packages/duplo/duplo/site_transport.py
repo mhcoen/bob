@@ -26,6 +26,10 @@ class Denied(Exception):
     """Skip this page."""
 
 
+class RobotsDenied(Denied):
+    """No content request may be sent to this address."""
+
+
 class Redirect(Exception):
     """A different origin requires separate consent."""
 
@@ -149,7 +153,7 @@ class Network:
         if max(self.received, self.decoded) > 20 * MIB:
             raise Halt("20 MiB transfer limit")
 
-    def get(self, url):
+    def get(self, url, on_attempt=None):
         self.check()
         if self.remaining <= 0:
             raise Halt("Request limit")
@@ -157,6 +161,9 @@ class Network:
             while (wait := self.last + self.delay - self.clock()) > 0:
                 self.check()
                 self.sleep(min(wait, 0.2))
+        self.check()
+        if on_attempt is not None:
+            on_attempt()
         self.remaining -= 1
         self.last = self.clock()
         self.event(url, self)
@@ -198,7 +205,7 @@ class Network:
             self.robots[base] = rules
         rules = self.robots[base]
         if not rules.can_fetch(AGENT, url):
-            raise Denied("Disallowed by robots rules")
+            raise RobotsDenied(url)
         delay = rules.crawl_delay(AGENT) or 1
         rate = rules.request_rate(AGENT)
         if rate:
@@ -210,10 +217,10 @@ class Network:
             self.delay = delay
             self.event(url, self)  # Publish the new wait before starting it.
 
-    def page(self, url, seed):
+    def page(self, url, seed, on_attempt=None):
         for hop in range(6):
             self.policy(url)
-            reply = self.get(url)
+            reply = self.get(url, on_attempt if hop == 0 else None)
             if reply.status not in REDIRECT:
                 if not 200 <= reply.status < 300:
                     raise Denied(f"HTTP {reply.status}")
