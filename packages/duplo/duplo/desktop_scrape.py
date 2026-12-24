@@ -96,7 +96,16 @@ def parse_page(url, response, level):
     if not fetcher._is_html_content_type(ct):
         raise Denied("Not an HTML page")
     html, charset, lossy = decode(response.body, ct)
-    title, text, spans = blocks(html)
+    meta = re.search(
+        r"""<meta\b[^>]*?charset\s*=\s*["']?([a-zA-Z0-9._-]{1,40})""", html[:4096], re.I
+    )
+    conflict = False
+    if meta:
+        try:
+            conflict = codecs.lookup(meta[1]).name != charset
+        except LookupError:
+            conflict = True
+    title, text, spans = blocks(html.replace("\r\n", "\n").replace("\r", "\n"))
     if "\0" in text or not text.strip():
         raise Denied("No readable text. Try importing a file.")
     _, examples, structures = fetcher.page_artifacts(html, url)
@@ -108,6 +117,7 @@ def parse_page(url, response, level):
         blocks=spans,
         encoding=charset,
         lossy=lossy,
+        conflict=conflict,
         hash=digest(text),
         response=sha256(response.body).hexdigest(),
         fetched=int(time.time()),
@@ -125,6 +135,7 @@ def crawl(settings, stop, emit, **network_args):
     cap = cfg["pages"] if deep else 1
     frontier = [(2, seed, 0)]
     seen = {seed}
+    variants = {}
     read = set()
     scope = origin(seed)
     report = dict(attempts=0, usable=0, failed=0, skipped=0, bytes=0, depth=0, remaining=0)
@@ -187,6 +198,12 @@ def crawl(settings, stop, emit, **network_args):
                         issue(final, "Link list limited to 1,000 candidates")
                         break
                     seen.add(target)
+                    base = target.partition("?")[0]
+                    if "?" in target:
+                        variants[base] = variants.get(base, 0) + 1
+                        if variants[base] > 8:
+                            issue(target, "Query variation limit")
+                            continue
                     if origin(target) != scope:
                         issue(target, "Separate site")
                     elif cfg["depth"] and level >= cfg["depth"]:
@@ -277,14 +294,18 @@ def run(packet, stop, emit):
     from mcloop import worker_identity
 
     op = packet["operation"]
-    if packet["protocol"] != PROTOCOL:
+    if type(packet["protocol"]) is not int or packet["protocol"] != PROTOCOL:
         raise ValueError("Incompatible website packet.")
     worker_identity.verify(packet["build"], op)
     if op == "scrape-selftest" and set(packet) == {"operation", "protocol", "build"}:
         return selftest()
     if op != "scrape" or set(packet) != {"operation", "protocol", "build", "settings"}:
         raise ValueError("Invalid website packet.")
-    return crawl(packet["settings"], stop, emit, request=timed_request)
+    try:
+        cfg = options(packet["settings"])
+    except ValueError:
+        return dict(state="failed", reason="Address or website settings refused.", refused=True)
+    return crawl(cfg, stop, emit, request=timed_request)
 
 
 def worker():
@@ -303,7 +324,10 @@ def worker():
 
     signal.signal(signal.SIGALRM, timeout)
     try:
-        packet = json.loads(sys.stdin.buffer.read(16384))
+        raw = sys.stdin.buffer.read(16385)
+        if len(raw) > 16384:
+            raise ValueError("Request too large")
+        packet = json.loads(raw)
         result = run(packet, Path("stop").exists, lambda p: write("progress", p))
     except Exception:
         result = dict(

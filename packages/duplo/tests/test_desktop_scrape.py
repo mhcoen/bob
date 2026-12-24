@@ -196,3 +196,47 @@ def test_direct_socket_and_tls(tmp_path, monkeypatch):
         assert st.direct(CFG["url"], lambda: None, lambda *args: None).body == b"test"
         thread.join()
         assert b"Host: example.org" in requests[0]
+
+
+def test_limits_policy_and_character_conflicts():
+    result, seen = exercise({"/": ["/page?p=" + str(i) for i in range(15)]})
+    assert len(seen) == 9
+    assert result["issues"][0]["reason"] == "Query variation limit"
+    page, _ = ds.parse_page(
+        CFG["url"],
+        st.Response(
+            200,
+            {"content-type": "text/html; charset=utf-8"},
+            b"<meta charset=shift_jis><pre>a\r\nb</pre>",
+        ),
+        0,
+    )
+    assert page["conflict"] and page["text"] == "a\nb"
+    with pytest.raises(ValueError):
+        sc.clean("http://0x7f.1/")
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 503, 500])
+def test_policy_error_never_dials_content(status):
+    visited = []
+
+    def request(url, check, account):
+        visited.append(url)
+        return st.Response(status, {}, b"")
+
+    result = ds.crawl(CFG, lambda: False, lambda p: None, request=request)
+    assert result["state"] == "failed" and visited == [CFG["url"] + "robots.txt"]
+
+
+def test_cancellation_while_waiting():
+    seen = []
+
+    def request(url, check, account):
+        seen.append(url)
+        return st.Response(200, {}, b"User-agent: *\nCrawl-delay: 5")
+
+    events = []
+    result = ds.crawl(
+        CFG, lambda: any(e["delay"] == 5 for e in events), events.append, request=request
+    )
+    assert result["state"] == "stopped" and len(seen) == 1

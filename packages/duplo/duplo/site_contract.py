@@ -58,7 +58,7 @@ def clean(value):
             len(host) > 253
             or "." not in host
             or host.endswith((".local", ".localhost", ".internal", ".home.arpa"))
-            or re.fullmatch(r"[0-9.]+", host)
+            or re.fullmatch(r"(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+))*", host)
             or any(
                 not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
                 for part in host.split(".")
@@ -117,6 +117,7 @@ def validate_excerpt(entry):
         not isinstance(site, dict)
         or set(site)
         != {"url", "page", "source", "start", "end", "digest", "extractor", "heading", "role"}
+        or type(site["extractor"]) is not int
         or site["extractor"] != 1
         or site["role"] not in ROLES[:2]
         or type(site["page"]) is not int

@@ -173,7 +173,10 @@ class Network:
         if base not in self.robots:
             target = base + "/robots.txt"
             for _ in range(6):
-                reply = self.get(target)
+                try:
+                    reply = self.get(target)
+                except Denied as exc:
+                    raise Halt("Unable to confirm website policy.") from exc
                 if reply.status not in REDIRECT:
                     break
                 target = clean(urljoin(target, reply.headers.get("location", "")))
@@ -183,7 +186,10 @@ class Network:
             if reply.status in (404, 410):
                 rules.allow_all = True
             elif reply.status == 200:
-                raw = reply.body.decode("utf-8-sig")
+                try:
+                    raw = reply.body.decode("utf-8-sig")
+                except UnicodeError as exc:
+                    raise Halt("Unreadable robots rules.") from exc
                 if raw.lstrip().startswith("<"):
                     raise Halt("Unexpected robots response")
                 rules.parse(raw.splitlines())
@@ -202,6 +208,7 @@ class Network:
         if delay > self.delay:
             self.deadline += (delay - self.delay) * self.remaining
             self.delay = delay
+            self.event(url, self)  # Publish the new wait before starting it.
 
     def page(self, url, seed):
         for hop in range(6):
