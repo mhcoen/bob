@@ -216,6 +216,65 @@ def destination(root: Path) -> dict:
     )
 
 
+def same_destination(target, earlier):
+    return bool(target and earlier and target == dict(earlier, tip=target["tip"]))
+
+
+def held_tip(root, held, earlier, target):
+    if not same_destination(target, earlier):
+        raise ValueError("Restore the approved branch and destination before verification.")
+    head = git(root, "rev-parse", "HEAD")
+    if git(root, "merge-base", held, head, optional=True) != held:
+        raise ValueError("The held commit is outside this branch. Reconcile its history first.")
+    if git(root, "merge-base", earlier["tip"], target["tip"], optional=True) != earlier["tip"]:
+        raise ValueError("Remote history changed. Reconcile the branch first.")
+    status = git(root, "status", "--porcelain=v1", "-zuall", "--no-renames").split("\0")
+    if any(x and not x.startswith(("?? .mcloop/", "?? .duplo/", "?? logs/")) for x in status):
+        raise ValueError("Commit reviewed changes and clean this checkout before verification.")
+    return head
+
+
+def reconcile_held(folder, root, session):
+    """A fresh observation of the original remote can retire an external push."""
+    held = session.get("heldRevision")
+    if not held or session.get("delivery") or session.get("root") != str(root):
+        return False
+    target = destination(root)
+    if not same_destination(target, session.get("heldTarget") or session.get("target")):
+        return False
+    try:
+        remote = git(
+            root, "ls-remote", "--refs", target["remote"], target["ref"], optional=True
+        ).split()
+    except ValueError:
+        return False
+    if (
+        len(remote) != 2
+        or remote[1] != target["ref"]
+        or git(root, "merge-base", held, remote[0], optional=True) != held
+    ):
+        return False
+    with (folder / "lease").open("a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current = load(folder / "state")
+        if (
+            current.get("id") != session["id"]
+            or current.get("heldRevision") != held
+            or current.get("delivery")
+            or destination(root) != target
+        ):
+            raise ValueError("Publication changed. Refresh before starting.")
+        current.update(
+            heldRevision=None,
+            heldTarget=None,
+            held=False,
+            pushed=held,
+            detail=f"Confirmed {held[:12]} on the approved remote branch.",
+        )
+        store(folder / "state", current)
+    return True
+
+
 def fingerprint(root: Path, prior: str) -> dict:
     """Read run inputs only when the operator requests a launch preview."""
     create = not (root / ".git").exists()
@@ -476,19 +535,15 @@ def start(
         held = previous.get("heldRevision") if previous.get("root") == str(root) else None
         if mode == "reverify" and not (push and held):
             raise ValueError("Select the held revision and approve publication first.")
+        publish_tip = None
         if held and push and not retry_push:
-            if (
-                mode != "reverify"
-                or git(root, "rev-parse", "HEAD") != held
-                or preview["documents"]
-            ):
-                raise ValueError(
-                    "Reverify the exact held commit first. Restore its branch and clean documents."
-                )
-            if preview["target"] != previous.get("heldTarget", previous.get("target")):
-                raise ValueError(
-                    "Restore the held push destination and branch before verification."
-                )
+            if mode != "reverify":
+                raise ValueError("Reverify held work before another push.")
+            publish_tip = held_tip(
+                root, held, previous.get("heldTarget") or previous.get("target"), preview["target"]
+            )
+            if publish_tip != held and packet.get("reverifyTip") != publish_tip:
+                raise ValueError("Approve the entire held range through the current tip.")
             if packet.get("reverify") != held or client != previous.get("heldClient"):
                 raise ValueError(
                     "Approve verification with the original editor and independent reviewer first."
@@ -496,6 +551,7 @@ def start(
         now = time.time()
         run = dict(
             heldRevision=held,
+            publishTip=publish_tip,
             heldTarget=previous.get("heldTarget", previous.get("target")) if held else None,
             enrolled=bool(
                 approval.get("baseline")
@@ -693,7 +749,16 @@ def execute(session):
                 with completion.project_owner(root):
                     completion.require_reconciled(root)
                     candidate.reverify_held()
-                    publish(session, root, r["heldRevision"])
+                    tip = r.get("publishTip") or r["heldRevision"]
+                    if tip != candidate.base:
+                        raise ValueError("The approved branch tip changed.")
+                    held_tip(
+                        root,
+                        r["heldRevision"],
+                        r.get("heldTarget") or r["target"],
+                        destination(root),
+                    )
+                    publish(session, root, tip)
                     return "published", "Verified and published the held commit. No task started."
             if r["mode"] == "adopt":
                 with completion.project_owner(root):

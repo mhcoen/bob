@@ -316,15 +316,17 @@ class Candidate:
 
         run = self.session.run
         held = run["heldRevision"]
-        if held != self.base:
+        if (run.get("publishTip") or held) != self.base or git(
+            self.path, "merge-base", held, self.base, optional=True
+        ) != held:
             raise ValueError("Reconcile the branch with the held revision first.")
         base = git(self.path, "rev-parse", held + "^")
         self.check_review(settled=True)
         policy = task_review.load_policy(self.path)
         paths = git(self.path, "diff", "--name-only", "-z", base, "--").split("\0")
         tree = self.candidate_tree()
-        if tree != git(self.path, "rev-parse", held + "^{tree}"):
-            raise ValueError("Verification inputs differ from the held commit. Reconcile first.")
+        if tree != git(self.path, "rev-parse", self.base + "^{tree}"):
+            raise ValueError("Verification inputs differ from the approved tip. Reconcile first.")
         result = require_executed(
             checks.run_checks(self.path, changed_files=[p for p in paths if p])
         )
@@ -335,7 +337,7 @@ class Candidate:
             self.path,
             policy,
             "Revalidate held work against current requirements: "
-            + git(self.path, "log", "-1", "--format=%s", held),
+            + git(self.path, "log", "--format=%h %s", base + ".." + self.base),
             base,
             "manual",
             checks=result,
@@ -343,7 +345,7 @@ class Candidate:
         if not review.passed or self.candidate_tree() != tree:
             raise ValueError("Held work needs further review. " + review.output[:250])
         self.check_review(settled=True)
-        self.session.publish(reverified=held)
+        self.session.publish(reverified=self.base)
 
     def remember_task(self, plan, task, baseline):
         # Kept outside the checkout. Never infer a task from an old baseline

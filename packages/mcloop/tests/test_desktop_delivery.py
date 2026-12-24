@@ -509,7 +509,8 @@ def test_orphan_needs_explicit_standalone(reviewed):
     assert "blocked" in review_guard.snapshot(root)
 
 
-def test_publish_held_without_dispatch(reviewed, monkeypatch):
+@pytest.mark.parametrize("advanced", [False, True])
+def test_publish_held_without_dispatch(reviewed, monkeypatch, advanced):
     from mcloop import checks, desktop, main, task_review
 
     root, remote, _, session = reviewed
@@ -526,13 +527,61 @@ def test_publish_held_without_dispatch(reviewed, monkeypatch):
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(root)
+    spec = root / "SPEC.md"
+    before = spec.read_text()
+    spec.write_text("Changed")
+    with pytest.raises(PublicationPaused, match="SPEC.md changed"):
+        publish(session, root, revision)
+    assert session.run["heldRevision"] == revision
+    if not advanced:
+        spec.write_text(before)
+    else:
+        import json
+
+        from duplo.review_policy import digest, render_design
+        from duplo.review_status import sha
+
+        # Represent a second approval with revised documents and a fresh binding.
+        spec.write_text(before + "\nUpdated requirement.\n")
+        folder = root / ".duplo"
+        state_path = folder / "software-design.json"
+        state = json.loads(state_path.read_text())
+        record = state["attempts"][-1]
+        old = record["design_digest"]
+        record["inputs"]["files"]["SPEC.md"] = sha(spec.read_bytes())
+        record["inputs"]["specification"] = spec.read_text()
+        record["input_digest"] = digest(record["inputs"])
+        record["design"]["purpose"] += " Updated."
+        record["design_digest"] = digest(record["design"])
+        record["id"] = "second-approval"
+        state_path.write_text(json.dumps(state))
+        (root / "SOFTWARE_DESIGN.md").write_text(render_design(record))
+        path = root / "PLAN.md"
+        path.write_text(path.read_text().replace(old, record["design_digest"]))
+        receipt = folder / "design-plan.json"
+        evidence = json.loads(receipt.read_text())
+        evidence.update(
+            design_digest=record["design_digest"],
+            candidate=path.read_text(),
+            candidate_digest=digest(path.read_text()),
+        )
+        receipt.write_text(json.dumps(evidence))
+        with pytest.raises(ValueError, match="clean this checkout"):
+            desktop.held_tip(root, revision, session.run["target"], destination(root))
+        (root / "task").write_text("subsequent local change")
+        command(root, "commit", "-qam", "Subsequent local change")
+    tip = desktop.held_tip(root, revision, session.run["target"], destination(root))
     preview = fingerprint(root, "old")
+    assert preview["review"]["baseline"]
     session.run.update(
+        review=preview["review"],
         id="publish",
         root=str(root),
-        before=revision,
+        before=tip,
         documents=[],
-        heldRevision=revision,
+        held=False,
+        delivery=None,
+        publishTip=tip,
         previous="old",
         mode="reverify",
         token=preview["token"],
@@ -547,7 +596,7 @@ def test_publish_held_without_dispatch(reviewed, monkeypatch):
     )
     monkeypatch.setattr(main, "run_loop", lambda *a, **k: pytest.fail("dispatched editor"))
     assert desktop.execute(session)[0] == "published"
-    assert command(remote, "rev-parse", "main").decode().strip() == revision
+    assert command(remote, "rev-parse", "main").decode().strip() == tip
     assert session.run["heldRevision"] is None
 
 
@@ -568,7 +617,7 @@ def test_binding_only_does_not_lose_stopped_task(reviewed):
     assert checklist(path) != original
 
 
-def test_advanced_head_blocks_held_publish(history, tmp_path):
+def test_advanced_head_requires_full_range_consent(history, tmp_path):
     from mcloop import desktop
 
     root, remote, held, session = history
@@ -586,7 +635,7 @@ def test_advanced_head_blocks_held_publish(history, tmp_path):
         ),
     )
     preview = fingerprint(root, "held")
-    with pytest.raises(ValueError, match="exact held commit"):
+    with pytest.raises(ValueError, match="entire held range"):
         desktop.start(
             folder,
             root,
@@ -604,3 +653,16 @@ def test_advanced_head_blocks_held_publish(history, tmp_path):
             ),
         )
     assert command(remote, "rev-parse", "main").decode().strip() != held
+
+
+def test_observe_external_push_before_clearing_held(history, tmp_path):
+    from mcloop import desktop
+
+    root, _, held, session = history
+    run = dict(root=str(root), heldRevision=held, heldTarget=session.run["target"], id="test")
+    desktop.store(tmp_path / "state", run)
+    assert not desktop.reconcile_held(tmp_path, root, run)
+    command(root, "commit", "--allow-empty", "-qm", "Subsequent commit")
+    command(root, "push", "origin", "main")
+    assert desktop.reconcile_held(tmp_path, root, run)
+    assert desktop.load(tmp_path / "state")["heldRevision"] is None
