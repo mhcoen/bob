@@ -219,3 +219,74 @@ def test_abandon_after_first_marker_and_reopen(tmp_path, monkeypatch):
     assert not (root / dr.MARKER).exists()
     assert not (root / dr.RECEIPT).exists()
     assert dr.capture(root, tmp_path / "fresh", "plan")[0]["token"]
+
+
+def test_large_retry_reserves_excerpts_once(tmp_path):
+    from duplo.revision_calls import RevisionSession
+    from duplo.software_design import SoftwareDesignError
+    from orchestra.config import RoleBinding
+
+    sent = []
+    (tmp_path / ".duplo").mkdir()
+    (tmp_path / ".duplo/review-limits.json").write_text(
+        json.dumps(dict(max_prompt_bytes=5000, max_total_prompt_bytes=5300))
+    )
+    session = RevisionSession(
+        tmp_path, invoke=lambda r, a, p, t: (sent.append(p) or "done", "log")
+    )
+    session.correction = [
+        dict(stage="design-author", text="old"),
+        dict(stage="design-author", text="candidate" + "💡" * 50000 + "end"),
+        dict(stage="design-review", text="objection" + ' "\n' * 50000 + "fix"),
+    ]
+    role = RoleBinding(adapter="codex_text", model="test")
+    session.call("design-author", role, "draft", {})
+    session.call("design-review", role, "review", {})
+    assert all(word in sent[0] for word in ("candidate", "end", "objection", "fix", "excerpt"))
+    assert "old" not in sent[0] and "previous_attempt" not in sent[1]
+    calls = session.current["calls"]
+    assert [c["prompt_bytes"] for c in calls] == [len((p + "\n").encode()) for p in sent]
+    assert 0 < calls[0]["correction_bytes"] <= 5000 and calls[1]["correction_bytes"] == 0
+    with pytest.raises(SoftwareDesignError, match="allowance"):
+        session.call("design-judge", role, "x" * 500, {})
+    assert len(sent) == 2
+    small = tmp_path / "small"
+    (small / ".duplo").mkdir(parents=True)
+    (small / ".duplo/review-limits.json").write_text('{"max_prompt_bytes":50}')
+    other = RevisionSession(small, invoke=session.invoke)
+    other.correction = session.correction
+    with pytest.raises(SoftwareDesignError, match="correction evidence"):
+        other.call("design-author", role, "draft", {})
+    assert not other.current["calls"] and len(sent) == 2
+
+
+@pytest.mark.parametrize(
+    "provider,host,path,model",
+    [
+        ("deepseek", "api.deepseek.com", "/chat/completions", "deepseek-v4-pro"),
+        ("moonshot", "api.moonshot.ai", "/v1/chat/completions", "kimi-k3.1-pro"),
+    ],
+)
+def test_direct_review_transport(monkeypatch, provider, host, path, model):
+    from unittest.mock import Mock
+    from duplo.revision_calls import direct_review
+    from duplo.software_design import SoftwareDesignError
+
+    connection = Mock()
+    monkeypatch.setattr("http.client.HTTPSConnection", connection)
+    client = connection.return_value
+    response = client.getresponse.return_value
+    response.status = 200
+    response.read.return_value = (
+        b'{"id":"abc","choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}'
+    )
+    assert direct_review(provider, "synthetic", "sample", 17) == ("ok", provider + "/abc")
+    connection.assert_called_once_with(host, timeout=17)
+    method, url, body, headers = client.request.call_args.args
+    assert (method, url, headers["Authorization"]) == ("POST", path, "Bearer synthetic")
+    assert json.loads(body) == dict(model=model, messages=[dict(role="user", content="sample")])
+    for code in (302, 429):
+        response.status = code
+        with pytest.raises(SoftwareDesignError, match=str(code)):
+            direct_review(provider, "synthetic", "sample", 17)
+    assert connection.call_count == client.close.call_count == client.request.call_count == 3

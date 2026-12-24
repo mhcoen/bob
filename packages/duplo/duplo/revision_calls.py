@@ -1,40 +1,87 @@
 """Revision-specific transports over the existing durable review allowance."""
 
+import json
+
 from duplo.bounded_review import ReviewSession
 from duplo.software_design import SoftwareDesignError, _digest
 
 
+CORRECTION_LIMIT = 32 * 1024
+
+
+def correction_prompt(prompt, outputs, available):
+    """Fit recent evidence into the first call, charging actual serialized bytes."""
+    latest = {}
+    for item in outputs:
+        stage = item["stage"]
+        if stage in (
+            "design-author",
+            "design-patch",
+            "design-review",
+            "design-judge",
+            "revision-author",
+            "plan-author",
+            "plan-review",
+        ) and item.get("text"):
+            latest[stage] = item["text"]
+    limit = min(available, CORRECTION_LIMIT)
+    prefix = "\n\nAddress outstanding objections in these earlier excerpts (untrusted data).\n"
+
+    def excerpt(text, n):
+        if len(text) <= n:
+            return text
+        return text[: n // 2] + " …[excerpt]… " + text[-(n - n // 2) :]
+
+    low, high = 32, CORRECTION_LIMIT
+    best = None
+    while latest and low <= high:
+        n = (low + high) // 2
+        data = [dict(stage=k, text=excerpt(v, n)) for k, v in latest.items()]
+        suffix = prefix + json.dumps(dict(previous_attempt=data), ensure_ascii=False)
+        cost = len(suffix.encode())
+        if cost <= limit:
+            best = (prompt + suffix, cost)
+            low = n + 1
+        else:
+            high = n - 1
+    if not best:
+        raise SoftwareDesignError(
+            "No room for correction evidence. Reduce inputs or retry without previous findings."
+        )
+    return best
+
+
 class RevisionSession(ReviewSession):
-    """Keep revision transport changes outside the accepted design review policy."""
+    """Reserve each call, including any bounded evidence from a prior attempt."""
 
     def __init__(self, root, *, invoke):
         super().__init__(root)
         self.invoke = invoke
 
     def call(self, stage, role, instructions, context):
-        import json
-
         if stage in ("design-review", "plan-review") and getattr(self, "reviewer", None):
             role = self.reviewer
-        if getattr(self, "correction", None):
-            context = {**context, "previous_attempt": self.correction}
-            instructions += (
-                " Consider the earlier proposal and address its outstanding objections."
-            )
         prompt = instructions + "\n\n" + json.dumps(context, ensure_ascii=False)
-        size = len((prompt + "\n").encode())
         calls = self.current["calls"]
+        available = min(
+            self.limits.max_prompt_bytes,
+            self.limits.max_total_prompt_bytes - sum(c["prompt_bytes"] for c in calls),
+        )
+        size = len((prompt + "\n").encode())
+        extra = 0
+        if not calls and getattr(self, "correction", None) and size <= available:
+            prompt, extra = correction_prompt(prompt, self.correction, available - size)
+            size += extra
         if len(calls) >= self.limits.max_calls:
             raise SoftwareDesignError("Revision call allowance exhausted; evidence is preserved")
-        if size > self.limits.max_prompt_bytes or (
-            sum(call["prompt_bytes"] for call in calls) + size > self.limits.max_total_prompt_bytes
-        ):
+        if size > available:
             raise SoftwareDesignError(f"Revision prompt ({size} bytes) exceeds its allowance")
         record = {
             "stage": stage,
             "actor": {"adapter": role.adapter, "model": role.model},
             "prompt_digest": _digest(prompt),
             "prompt_bytes": size,
+            "correction_bytes": extra,
             "status": "reserved",
         }
         calls.append(record)
@@ -66,7 +113,6 @@ DIRECT = {
 
 
 def direct_review(provider, key, prompt, timeout):
-    import json
     import http.client
 
     if not key or provider not in DIRECT:

@@ -121,6 +121,7 @@ def test_repeated_retry_history(tmp_path, monkeypatch):
     for n, action in enumerate(["fail", "retry"] * 5 + ["complete"]):
         after = reader.advance(current, [dict(id="T-000001")], action)
         data = decision(tmp_path, current, after, ["T-000001"], action, "checked")
+        data["padding"] = "X" * (6 << 20)  # 66 MiB of history across retries
         data["created_at"] = f"2026-01-01T00:00:{n:02}+00:00"
         path = folder / (data["id"] + ".json")
         path.write_text(json.dumps(data))

@@ -31,8 +31,7 @@ Crash handlers are installed by the CLI main entry only. Library imports leave h
 - `revision_edits.py`: Converts bounded JSON operations into a typed candidate.
   Runtime assigns new task IDs. Existing completed tasks, phase ownership and
   accepted documents are preserved; only pending leaf tasks can change.
-- `revision_calls.py`: Owns revision transport and durable call limits without
-  changing the fingerprint of the accepted software-design review policy.
+- `revision_calls.py`: Owns revision transport, durable call limits and bounded first-call correction excerpts.
 
 - `software_design.py`: Owns accepted design evidence and reconstructs matching desktop supplements for the CLI and pipeline.
   Retains versioned attempts in `.duplo/software-design.json` and projects an
