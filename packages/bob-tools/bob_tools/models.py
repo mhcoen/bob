@@ -17,7 +17,18 @@ def subscription(cli, stdout, stderr="", returncode=0):
     if returncode:
         return False
     if cli == "codex":
-        return (stdout + "\n" + stderr).strip() == "Logged in using ChatGPT"
+        import re
+
+        lines = [s.strip() for s in (stdout + "\n" + stderr).splitlines() if s.strip()]
+        warning = (
+            r"WARNING: proceeding, even though we could not "
+            r"(?:update PATH|create PATH aliases): "
+            r"(?:Operation not permitted|Permission denied)"
+            r"(?: \(os error (?:1|13)\))?"
+        )
+        return [s for s in lines if not re.fullmatch(warning, s)] == [
+            "Logged in using ChatGPT"
+        ]
     if cli != "claude":
         return False
     try:

@@ -188,3 +188,16 @@ def test_orchestra_cli_grants_only_the_selected_run(monkeypatch):
     assert captured[0][0] == captured[1][0] == ["review"]
     assert captured[0][1]["CODEX_API_KEY"] == "dummy-CODEX_API_KEY"
     assert "CODEX_API_KEY" not in captured[1][1]
+
+
+def test_codex_login_with_path_warning():
+    from bob_tools.models import subscription
+
+    note = "WARNING: proceeding, even though we could not update PATH: Operation not permitted (os error 1)"
+    success = "Logged in using ChatGPT"
+    assert subscription("codex", note, success)
+    assert subscription("codex", note.replace("update PATH", "create PATH aliases"), success)
+    assert subscription("codex", "", note + "\n" + success)
+    for extra in ("Logged in using API key", "not signed in", success, note + " API key"):
+        assert not subscription("codex", success, extra)
+    assert not subscription("codex", success, note, 1)
