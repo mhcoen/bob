@@ -11,6 +11,7 @@ readme = "README.md"
 license = {file = "LICENSE"}
 authors = [{name = "Michael Coen"}]
 dependencies = [
+    "bob-tools>=0.1.0",
     "prompt_toolkit>=3.0",
 ]
 

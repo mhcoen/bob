@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -140,22 +139,10 @@ def verify_login(cli: str, env: dict[str, str], cwd: str | os.PathLike[str] | No
             timeout=10,
             check=False,
         )
-        if result.returncode == 0:
-            if cli == "codex":
-                status = (result.stdout + "\n" + result.stderr).strip()
-                if status == "Logged in using ChatGPT":
-                    return
-            else:
-                info = json.loads(result.stdout)
-                if (
-                    isinstance(info, dict)
-                    and info.get("loggedIn") is True
-                    and info.get("authMethod") == "claude.ai"
-                    and info.get("apiProvider") == "firstParty"
-                    and not info.get("apiKeySource")
-                    and info.get("subscriptionType") in ("max", "pro", "team", "enterprise")
-                ):
-                    return
+        from bob_tools.models import subscription
+
+        if subscription(cli, result.stdout, getattr(result, "stderr", ""), result.returncode):
+            return
     except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
     raise BillingError(f"{cli} subscription login unverified. No model request sent.")
