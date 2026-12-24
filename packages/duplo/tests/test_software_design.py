@@ -322,7 +322,70 @@ def test_feature_completion_does_not_invalidate_design_inputs(tmp_path, inputs):
     assert after == inputs
 
 
-@pytest.mark.parametrize("changed_file", ["SPEC.md", "PLAN.md"])
+@pytest.mark.parametrize("route", ["resume", "roadmap", "gaps", "during_gaps"])
+def test_pipeline_cannot_reuse_design_for_different_inputs(tmp_path, monkeypatch, route):
+    from duplo import pipeline
+    from duplo.gap_detector import GapResult, MissingFeature
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "SPEC.md").write_text(
+        "## Purpose\nTranscribe local dictation with recoverable audio and explicit delivery.\n"
+    )
+    spec = pipeline.read_spec()
+    inputs = sd.design_inputs(
+        tmp_path,
+        pipeline.format_spec_for_prompt(spec),
+        [Feature("Dictation", "Speech to text", "core")],
+        [BuildPreferences("macos", "swift", [], [])],
+    )
+    install(monkeypatch, [sample_design()], [verdict()])
+    record = sd.ensure_design(tmp_path, inputs)
+    plan = tmp_path / "PLAN.md"
+    if route != "roadmap":
+        plan.write_text("## Phase 1: Capture\n\n- [ ] Capture audio\n")
+    before = plan.read_bytes() if plan.exists() else None
+    features = copy.deepcopy(inputs["requirements"])
+    if route != "during_gaps":
+        features[0]["description"] = "Transcribe offline"
+    data = dict(
+        features=features,
+        preferences=inputs["preferences"],
+        roadmap=[
+            dict(
+                phase=i, title=title, features=["Dictation"], design_digest=record["design_digest"]
+            )
+            for i, title in enumerate(["Capture", "Delivery"], 1)
+        ],
+    )
+    (tmp_path / pipeline._DUPLO_JSON).write_text(json.dumps(data))
+    monkeypatch.setattr(pipeline, "_rescrape_product_url", lambda **kw: (0, 0, ""))
+    gaps = GapResult([MissingFeature(name="Dictation", reason="Missing")], [])
+    monkeypatch.setattr(pipeline, "detect_gaps", lambda *args, **kwargs: gaps)
+    if route == "during_gaps":
+        format_tasks = pipeline.format_gap_tasks
+
+        def change_during_format(result):
+            (tmp_path / "SPEC.md").write_text("Changed while preparing gap tasks")
+            return format_tasks(result)
+
+        monkeypatch.setattr(pipeline, "format_gap_tasks", change_during_format)
+
+    def reject_review(*args, **kwargs):
+        raise sd.SoftwareDesignError("Fresh review required")
+
+    monkeypatch.setattr(pipeline, "generate_phase_plan", lambda *a, **kw: pytest.fail("Planning"))
+    monkeypatch.setattr("duplo.bounded_review.review_design", reject_review)
+    # Resuming requires existing evidence. New work must obtain a fresh review.
+    expected = "stale" if route in ("resume", "during_gaps") else "Fresh"
+    with pytest.raises(sd.SoftwareDesignError, match=expected):
+        if route in ("gaps", "during_gaps"):
+            pipeline._detect_and_append_gaps(spec=spec)
+        else:
+            pipeline._subsequent_run()
+    assert (plan.read_bytes() if plan.exists() else None) == before
+
+
+@pytest.mark.parametrize("changed_file", ["SPEC.md", "PLAN.md", "requirements"])
 def test_phase_generation_refuses_changed_inputs_before_save(
     tmp_path, monkeypatch, inputs, changed_file
 ):
@@ -334,6 +397,8 @@ def test_phase_generation_refuses_changed_inputs_before_save(
     record = sd.ensure_design(tmp_path, inputs)
 
     def generate(*args, **kwargs):
+        if changed_file == "requirements":
+            pytest.fail("Started phase generation with stale requirements")
         (tmp_path / changed_file).write_text("Changed while planning")
         return typed_plan_from_synthesizer_text(
             "## Phase phase_001: Capture\n\n- [ ] Create capture.swift [accept: command-exit: true]\n",
@@ -342,12 +407,13 @@ def test_phase_generation_refuses_changed_inputs_before_save(
 
     monkeypatch.setattr(pipeline, "generate_phase_plan", generate)
     monkeypatch.setattr(pipeline, "load_frame_descriptions", lambda: [])
+    description = "Transcribe offline" if changed_file == "requirements" else "Speech to text"
     count, total = pipeline._run_phase_generation_loop(
         roadmap=[{"phase": 0, "title": "Capture", "features": ["Dictation"]}],
         start_idx=0,
         phases_completed=0,
         source_url="",
-        features=[Feature("Dictation", "Speech to text", "core")],
+        features=[Feature("Dictation", description, "core")],
         preferences=[BuildPreferences("macos", "swift", [], [])],
         spec=None,
         spec_prompt="Local dictation",

@@ -627,6 +627,10 @@ versions while explicit lazy imports remain distinct.
 For changed review semantics bump the affected version in `review_policy.py`, then
 update the test pin. For compatible edits re-pin with the reason in the commit.
 
+Keep behavioral checks for mismatched review inputs alongside the pins. They cover desktop
+preview and generation in `test_desktop_review.py`, design patches in `test_bounded_review.py`,
+pipeline reuse in `test_software_design.py` and managed adoption in `test_plan_revision.py`.
+
 One test file per source module, mirroring the package structure:
 test_claude_cli.py, test_main.py, test_fetcher.py, test_extractor.py, test_selector.py,
 test_questioner.py, test_saver.py, test_initializer.py,

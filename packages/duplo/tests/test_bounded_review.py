@@ -94,6 +94,10 @@ def test_patch_preserves_unedited_decisions_and_rejects_stale_base():
     assert original["purpose"] != updated["purpose"]
     with pytest.raises(sd.SoftwareDesignError, match="digest"):
         br.apply_patch(updated, patch, ["Dictation"])
+    # Even a matching base cannot approve coverage of the previous requirements.
+    with pytest.raises(sd.SoftwareDesignError, match="every input requirement"):
+        br.apply_patch(original, patch, ["Dictation", "Export"])
+    assert original == sample_design()
 
 
 @pytest.mark.parametrize("change", ["unknown", "duplicate", "coverage"])

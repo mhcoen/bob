@@ -66,6 +66,39 @@ def test_real_review_without_publication_before_approval(tmp_path, monkeypatch):
             os.close(fd)
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_plan_review_rechecks_inputs_at_preview_and_generation(tmp_path, monkeypatch, existing):
+    root = prepare(tmp_path, monkeypatch)
+    job, result = stage(tmp_path, root, "design")
+    dr.apply(root, job, result, result["confirm"])
+    if existing:
+        job, result = stage(tmp_path, root, "plan", plans)
+        dr.apply(root, job, result, result["confirm"])
+    paths = [root / dr.PLAN, root / dr.RECEIPT]
+    before = [path.read_bytes() if path.exists() else None for path in paths]
+    job = tmp_path / "review"
+    job.mkdir()
+    summary = dr.capture(root, job / "preview", "plan")[0]
+    spec = root / "SPEC.md"
+    spec.write_text(SPEC.replace("local dictation", "offline dictation"))
+    with pytest.raises(dr.software_design.SoftwareDesignError, match="stale"):
+        dr.capture(root, job / "stale", "plan")
+    spec.write_text(SPEC)
+
+    # Change the staged input after capture, before either plan author can run.
+    capture = dr.capture
+
+    def change_after_capture(root, stage, *args):
+        result = capture(root, stage, *args)
+        (stage / "SPEC.md").write_text("Changed during review")
+        return result
+
+    monkeypatch.setattr(dr, "capture", change_after_capture)
+    with pytest.raises(dr.software_design.SoftwareDesignError, match="stale"):
+        dr.generate(root, job, summary, invoke=lambda *args: pytest.fail("Started a stale review"))
+    assert [path.read_bytes() if path.exists() else None for path in paths] == before
+
+
 def test_reject_stale_apply(tmp_path, monkeypatch):
     root = prepare(tmp_path, monkeypatch)
     job, result = stage(tmp_path, root, "design")

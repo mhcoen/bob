@@ -302,6 +302,19 @@ def test_staged_managed_revision_remains_current(tmp_path, monkeypatch, real_loc
     install(monkeypatch, [edits, decision])
     receipt = revision.generate_revision(root)
     assert plan.read_text() == fixture["plan"]["candidate"]
+    # Keep the candidate, design and review intact. Only the reviewed inputs differ.
+    valid = receipt.read_bytes()
+    staged = json.loads(valid)
+    evidence = staged["duplo"]["receipt"]
+    assert evidence["design_input_digest"] == fixture["plan"]["design_input_digest"]
+    evidence["design_input_digest"] = "0" * 64
+    receipt.write_text(json.dumps(staged))
+    before = {path: path.read_bytes() for path in (plan, root / dr.RECEIPT, receipt)}
+    with pytest.raises(StateError, match="Review evidence changed"):
+        apply_revision(plan, receipt)
+    for path, content in before.items():
+        assert path.read_bytes() == content
+    receipt.write_bytes(valid)
     apply_revision(plan, receipt)
     fd = os.open(root, os.O_RDONLY)
     try:
