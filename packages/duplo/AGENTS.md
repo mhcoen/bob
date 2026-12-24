@@ -54,7 +54,7 @@ Crash handlers are installed by the CLI main entry only. Library imports leave h
   assesses whether the milestone commands exercise the assembled program.
   Authors the complete phase sequence in one call and obtains
   one independent review. Uses effective project plan criteria alongside required
-  engineering checks. Validates canonical structure and scope before review.
+  engineering checks copied from `GENERATION_CHECKS`. Validates canonical structure and scope before review.
   Document and test-expectation reviews use ordinary model tasks unless accepted
   criteria require human review. Review instructions name inputs, report paths
   and unresolved disagreements requiring escalation. The phase-author prompt
@@ -624,7 +624,8 @@ ID comments, preserving the sequence when a saved plan is extended.
 
 ### tests/
 
-`test_review_policy.py` pins review assets and inline instructions alongside rule versions.
+`test_review_policy.py` pins workflows, inline literals, built-in checks and rule versions
+by name in `tests/fixtures/review_assets.json`.
 For changed review semantics bump the affected version in `review_policy.py`, then
 update the test pin. For compatible edits re-pin with the reason in the commit.
 

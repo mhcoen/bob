@@ -197,13 +197,17 @@ def test_design_policy_binds_actor_and_correction():
     assert not policy.plan_procedure(dict(receipt, policy=dict(rules, route="desktop")), [])
 
 
-def test_review_assets():
+ASSET_PINS = Path(__file__).parent / "fixtures/review_assets.json"
+
+
+def _review_assets():
     """Make changes to review inputs a deliberate compatibility decision in development."""
     import ast
     import hashlib
 
     from bob_tools.planfile.milestones import MILESTONE_INSTRUCTIONS
     from duplo.plan_author_role import PLAN_AUTHOR_CRITERIA
+    from duplo import design_plan, plan_revision, review_status
 
     root = Path(policy.__file__).parent
     workflows = root / "workflows"
@@ -212,8 +216,8 @@ def test_review_assets():
         for path in sorted(workflows.rglob("*"))
         if path.suffix in (".md", ".orc", ".json")
     }
-    # Collect prompt literals only. Formatting, comments and unrelated changes
-    # to the Python implementation should have no effect on this check.
+    # Include inline context and new or annotated constants regardless of name.
+    # Pin literals per module, ignoring formatting, comments and docstrings.
     for module in (
         "bounded_review",
         "design_plan",
@@ -223,51 +227,70 @@ def test_review_assets():
         "revision_calls",
     ):
         tree = ast.parse((root / (module + ".py")).read_text())
-        prompts = []
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "call"
-                and len(node.args) >= 3
-            ):
-                prompt = node.args[2]
-            elif isinstance(node, (ast.Assign, ast.AugAssign)):
-                target = node.targets[0] if isinstance(node, ast.Assign) else node.target
-                if not isinstance(target, ast.Name) or target.id not in {
-                    "REVIEW",
-                    "JUDGE",
-                    "EDIT_INSTRUCTIONS",
-                    "REVIEW_INSTRUCTIONS",
-                    "instructions",
-                    "DEFAULT_OBJECTIVE",
-                    "prefix",
-                }:
-                    continue
-                prompt = node.value
-            else:
-                continue
-            prompts.extend(
-                part.value
-                for part in ast.walk(prompt)
-                if isinstance(part, ast.Constant) and isinstance(part.value, str)
-            )
-        assert prompts, module
-        assets[module] = policy.digest(prompts)
+        docs = {
+            node.body[0].value
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and ast.get_docstring(node, clean=False) is not None
+        }
+        literals = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node not in docs
+        ]
+        assert literals, module
+        assets[f"{module}.py literals"] = policy.digest(literals)
 
-    actual = policy.digest(
-        dict(
-            assets=assets,
-            milestones=MILESTONE_INSTRUCTIONS,
-            criteria=PLAN_AUTHOR_CRITERIA,
-            design=policy.DESIGN_RULES,
-            plan=policy.PROCEDURES,
-            routes=policy.REVISION_ROUTES,
-            validation=policy.VALIDATION_VERSION,
-        )
+    values = {
+        "milestones": MILESTONE_INSTRUCTIONS,
+        "criteria": PLAN_AUTHOR_CRITERIA,
+        "design": policy.DESIGN_RULES,
+        "plan": policy.PROCEDURES,
+        "routes": policy.REVISION_ROUTES,
+        "validation": policy.VALIDATION_VERSION,
+        "review_status.DESIGN_CHECKS": review_status.DESIGN_CHECKS,
+        "review_status.PLAN_CHECKS": review_status.PLAN_CHECKS,
+    }
+    for name, checks in (
+        ("design_plan.GENERATION_CHECKS", design_plan.GENERATION_CHECKS),
+        ("plan_revision.CHECKS", plan_revision.CHECKS),
+    ):
+        for key, required in checks.items():
+            values[f"{name}.{key}"] = required
+    assets.update({name: policy.digest(value) for name, value in values.items()})
+    return assets
+
+
+def _check_review_assets():
+    expected = json.loads(ASSET_PINS.read_text())
+    actual = _review_assets()
+    changes = [
+        f"{name}  {actual.get(name, 'removed')}"
+        for name in sorted(expected.keys() | actual.keys())
+        if actual.get(name) != expected.get(name)
+    ]
+    assert not changes, (
+        "Review assets changed. Bump affected rule versions for semantic changes "
+        "or explain compatibility in the commit, then update review_assets.json.\n"
+        + "\n".join(changes)
     )
-    expected = "3e427f153cb962d7d7e08133bb29261cc3398f2cc62fbccccd970ca1e72aba9f"
-    assert actual == expected, (
-        f"Review assets changed. Bump the affected rule version or re-pin for a compatible "
-        f"change. Current digest {actual}"
-    )
+
+
+def test_review_assets():
+    _check_review_assets()
+
+
+def test_policy_guard_names_changed_checks(monkeypatch):
+    from duplo import design_plan, plan_revision, review_status
+
+    monkeypatch.setitem(design_plan.GENERATION_CHECKS, "scope", False)
+    monkeypatch.delitem(plan_revision.CHECKS, "objective")
+    monkeypatch.setattr(review_status, "PLAN_CHECKS", review_status.PLAN_CHECKS[:-1])
+    with pytest.raises(AssertionError) as error:
+        _check_review_assets()
+    for name in (
+        "design_plan.GENERATION_CHECKS.scope",
+        "plan_revision.CHECKS.objective",
+        "review_status.PLAN_CHECKS",
+    ):
+        assert name in str(error.value)

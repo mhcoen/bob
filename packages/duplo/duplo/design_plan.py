@@ -23,6 +23,15 @@ from duplo.software_design import (
     require_design,
 )
 
+GENERATION_CHECKS = {
+    "requirements": True,
+    "dependencies": True,
+    "interfaces": True,
+    "verification": True,
+    "scope": True,
+    "scaffolded_integration": True,
+}
+
 
 def _actors(root):
     config = load_config(project_dir=root)
@@ -88,14 +97,7 @@ def generate_design_plan(root, inputs, record, spec, session):
     before = path.read_bytes() if path.exists() else None
     receipt = read_json_object(receipt_path)
     author, reviewer, criteria = _actors(root)
-    required = {
-        "requirements": True,
-        "dependencies": True,
-        "interfaces": True,
-        "verification": True,
-        "scope": True,
-        "scaffolded_integration": True,
-    }
+    required = dict(GENERATION_CHECKS)
     for criterion in criteria:
         if criterion["id"] in required:
             raise SoftwareDesignError("Plan criterion duplicates a built-in check.")
