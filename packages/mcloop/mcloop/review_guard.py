@@ -7,6 +7,53 @@ from pathlib import Path
 from . import worker_identity
 
 
+def tick_task(root, before, current):
+    """Allow one exact manual tick of the next ordinary task on the proven Git tree."""
+    from duplo.review_status import sha
+
+    from . import _planfile_compat as checklist
+    from .desktop import git
+
+    if not (root / ".git").exists():
+        return None
+    task = checklist.find_next(checklist.parse_text(before, root / "PLAN.md"))
+    if (
+        not task
+        or not task.task_id
+        or task.failed
+        or checklist.is_auto_task(task)
+        or checklist.is_user_task(task)
+    ):
+        return None
+    lines = before.splitlines(keepends=True)
+    line = lines[task.line_number]
+    if not line.lstrip().startswith("- [ ] " + task.task_id + ":"):
+        return None
+    lines[task.line_number] = line.replace("- [ ]", "- [x]", 1)
+    if "".join(lines).encode() != current:
+        return None
+    base = git(root, "rev-parse", "--verify", "HEAD", optional=True)
+    if (
+        not base
+        or git(root, "show", base + ":PLAN.md", raw=True, optional=True) != before.encode()
+    ):
+        return None
+    branch = git(root, "symbolic-ref", "HEAD", optional=True)
+    if not branch:
+        return None
+    return dict(
+        id=sha(current),
+        root=str(root),
+        base=base,
+        branch=branch,
+        file="PLAN.md",
+        line=task.line_number,
+        label=task.text,
+        taskID=task.task_id,
+        digest=sha(before.encode()),
+    )
+
+
 def snapshot(root):
     from duplo.review_status import bound, inspect, read, sha
 
@@ -16,17 +63,25 @@ def snapshot(root):
         if raw is None and read(fd, ".duplo/reviewed-plan") is None:
             plan = read(fd, "PLAN.md")
             if bound(plan):
-                status=inspect(fd,root)
+                status = inspect(fd, root)
                 return dict(
-                    blocked=status["label"]+". "+status.get("detail",""),
+                    blocked=status["label"] + ". " + status.get("detail", ""),
                     standaloneAvailable=True,
                     plan=sha(plan),
                 )
             return {}
         design = read(fd, ".duplo/software-design.json")
-        status = inspect(fd, root)
+        verified = []
+        status = inspect(fd, root, verified=verified)
+        extra = {}
         if status["state"] != "current":
-            return {"blocked": status["label"] + ". " + status.get("detail", "")}
+            extra["blocked"] = status["label"] + ". " + status.get("detail", "")
+            tick = None
+            if status["state"] == "gap" and verified:
+                tick = tick_task(root, verified[0], read(fd, "PLAN.md"))
+            if not tick or tick["id"] != status["plan"]:
+                return extra
+            extra["tickTask"] = tick
         files = dict(json.loads(design)["attempts"][-1]["inputs"]["files"])
         for name in (
             "SOFTWARE_DESIGN.md",
@@ -44,6 +99,7 @@ def snapshot(root):
             }
         )
         return dict(
+            **extra,
             files=files,
             baseline=status["baseline"],
             design=status["design"],
@@ -81,7 +137,11 @@ def check(root, run, *, settled=False, alternate=None):
     review = run.get("review")
     if not review:
         return
-    if review.get("blocked"):
+    if review.get("blocked") and not (
+        run.get("mode") == "adopt"
+        and review.get("tickTask")
+        and run.get("task") == review["tickTask"]["id"]
+    ):
         raise ValueError(review["blocked"])
     matches(root, review["files"], alternate=alternate)
     matches(Path.home(), review["home"])
@@ -133,7 +193,10 @@ def finish(root, run, intent):
             raise ValueError("Unsafe progress directory.")
         record["observations"][1]["commit_hash"] = intent["revision"]
         atomic_write_json(directory / (record["id"] + ".json"), record)
-    run["review"]["files"]["PLAN.md"] = intent["reviewedPlan"]
+    review = run["review"]
+    review["files"]["PLAN.md"] = intent["reviewedPlan"]
+    if review.pop("tickTask", None):
+        review.pop("blocked", None)
 
 
 def checklist(plan):

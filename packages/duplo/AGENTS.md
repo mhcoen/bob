@@ -21,7 +21,7 @@ detects new files and appends tasks for anything missing.
 Crash handlers are installed by the CLI main entry only. Library imports leave host handlers alone.
 
 - `review_policy.py` owns versioned receipt fingerprints and the pure design renderer. Design v2 and plan v3 bind reviewer and correction. Bump DESIGN_RULES, PROCEDURES or REVISION_ROUTES for changes to prompts, criteria, adjudication, validation or acceptance. Preserve frozen legacy readers. legacy_plan_v1.txt is immutable fingerprint input, never executed.
-- `review_status.py` verifies published evidence and progress offline using directory descriptors and a bounded cache of verified transition digests and unrelated record identities. Distinguishes current local design bindings from unavailable evidence.
+- `review_status.py` verifies published evidence and progress offline using directory descriptors and a bounded cache of verified transition digests and unrelated record identities. Distinguishes current local design bindings from unavailable evidence. Exposes the last proven checklist to local revalidation.
 
 - `plan_revision.py`: Implements `duplo revise-plan` from a stopped project.
   Reads accepted design evidence and completion summaries, obtains task edits
@@ -67,7 +67,7 @@ Crash handlers are installed by the CLI main entry only. Library imports leave h
   explicit new allowance while preserving earlier receipts. Makes no artifact
   commits or pushes.
 
-- `main.py`: CLI entry point. Runs from the current directory with
+- `main.py`: CLI entry point. Creates crash storage only on error. Runs from the current directory with
   no required arguments. On first run (no `.duplo/duplo.json`):
   scans for reference materials via `scanner.py`, checks for a
   previously confirmed product identity in `.duplo/product.json`

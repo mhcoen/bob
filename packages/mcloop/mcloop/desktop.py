@@ -452,8 +452,9 @@ def fix_options(root: Path):
     return choices
 
 
-def fix_preview(folder, root):
-    task = load(folder / "manual-task")
+def fix_preview(folder, root, review=None):
+    tick = (review or {}).get("tickTask")
+    task = tick or load(folder / "manual-task")
     if not task or task["root"] != str(root) or task["base"] != git(root, "rev-parse", "HEAD"):
         return {}
     options = [
@@ -485,7 +486,14 @@ def start(
         and mode in ("one", "stage", "all")
         and not retry_push
     )
-    if not standalone and not retry_push and mode != "verify" and approval.get("blocked"):
+    tick = approval.get("tickTask") if mode == "adopt" and not retry_push else None
+    if (
+        not standalone
+        and not retry_push
+        and mode != "verify"
+        and approval.get("blocked")
+        and not tick
+    ):
         raise ValueError(preview["review"]["blocked"])
     push = mode != "verify" and packet.get("push") is True
     if push and not preview["target"]:
@@ -501,10 +509,13 @@ def start(
         raise ValueError("Review the changed project documents before including them.")
     selected = []
     if mode == "adopt":
-        task = load(folder / "manual-task")
+        task = tick or load(folder / "manual-task")
+        if tick and (packet.get("revalidate") != tick["digest"] or push):
+            raise ValueError("Approve local revalidation against the verified checklist first.")
         if not task or task["id"] != packet.get("task") or task["root"] != str(root):
             raise ValueError("Refresh the stopped task before verifying a fix.")
-        client = task["client"]
+        if not tick:
+            client = task["client"]
         selected = packet.get("selected")
         if (
             not isinstance(selected, list)

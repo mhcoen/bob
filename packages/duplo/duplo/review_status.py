@@ -122,7 +122,7 @@ def same_transition(before, expected, actual):
     )
 
 
-_links = OrderedDict()
+_links: OrderedDict[tuple, tuple | None] = OrderedDict()
 _cache_lock = Lock()
 
 
@@ -264,7 +264,7 @@ def missing(result):
     )
 
 
-def inspect(fd, root):
+def inspect(fd, root, *, verified=None):
     result = dict(version=1, state="none", label="No review recorded", actions=["review"])
 
     def show(state, label, detail="", actions=None):
@@ -396,13 +396,13 @@ def inspect(fd, root):
             planPolicy=plan.get("policy", {}).get("version", 1),
             procedure=procedure,
         )
-        ok, last = progress(fd, root, plan["candidate"], current.decode())
+        ok, last = progress(fd, root, plan["candidate"], current.decode(), verified=verified)
         if not ok:
             return show(
                 "gap",
                 "Progress needs reconciliation",
                 (last or "Check PLAN.md against the reviewed version")
-                + ". Inspect the work and restore the verified task status before retrying. Unproven ticks cannot be approved by revision.",
+                + ". For one manually checked task, try Verify my fix. Otherwise inspect the work and restore the verified status. Unproven ticks cannot be approved by revision.",
                 ["reconcile"],
             )
         return show(

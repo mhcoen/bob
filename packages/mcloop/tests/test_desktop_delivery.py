@@ -666,3 +666,21 @@ def test_observe_external_push_before_clearing_held(history, tmp_path):
     command(root, "push", "origin", "main")
     assert desktop.reconcile_held(tmp_path, root, run)
     assert desktop.load(tmp_path / "state")["heldRevision"] is None
+
+
+def test_tick_requires_exact_committed_next_task(history):
+    from mcloop.review_guard import tick_task
+
+    root, *_ = history
+    before = canonical_plan_text("# Plan\n\n- [ ] First\n- [ ] Second\n")
+    path = root / "PLAN.md"
+    path.write_text(before)
+    one = before.replace("[ ]", "[x]", 1).encode()
+    assert not tick_task(root, before, one)
+    command(root, "add", "PLAN.md")
+    command(root, "commit", "-qm", "Reviewed checklist")
+    assert tick_task(root, before, one)["label"] == "First"
+    assert not tick_task(root, before, one.replace(b"First", b"Changed"))
+    assert not tick_task(root, before, one.replace(b"[ ]", b"[x]"))
+    assert not tick_task(root, before, before.replace("[ ] T-000002", "[x] T-000002").encode())
+    assert path.read_text() == before

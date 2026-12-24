@@ -284,6 +284,19 @@ class Candidate:
         for name in self.included:
             shutil.copy2(root / name, path / name)
         self.inputs = {name: (path / name).read_bytes() for name in self.included}
+        tick = self.session.run.get("review", {}).get("tickTask")
+        if tick:
+            # Live guards keep watching the ticked document. Only the private
+            # checkout starts with the proven, still unchecked task.
+            original = command(root, "show", self.base + ":PLAN.md")
+            if (
+                "PLAN.md" not in self.inputs
+                or hashlib.sha256(original).hexdigest() != tick["digest"]
+                or self.session.run["mode"] != "adopt"
+            ):
+                raise ValueError("The verified checklist baseline changed.")
+            (path / "PLAN.md").write_bytes(original)
+            self.reviewed = tick["digest"]
         self.input_modes = {name: (path / name).stat().st_mode for name in self.included}
         from mcloop.main import _ensure_bugs_file
 
@@ -428,13 +441,24 @@ class Candidate:
         from mcloop.acceptance import require_executed
         from mcloop.git_ops import _read_task_baseline
 
-        record = load(self.record)
         run = self.session.run
+        tick = run.get("review", {}).get("tickTask")
+        record = tick or load(self.record)
+        baseline = _read_task_baseline(self.root)
+        if tick:
+            stopped = load(self.record)
+            if stopped and any(
+                stopped.get(k) != tick[k]
+                for k in ("root", "branch", "base", "file", "taskID", "digest")
+            ):
+                raise ValueError("Resolve the other stopped task first.")
+            if not os.path.lexists(self.root / ".mcloop/task-baseline"):
+                baseline = self.base
         if (
             record.get("id") != run["task"]
             or record["branch"] != self.branch
             or record["base"] != self.base
-            or _read_task_baseline(self.root) != self.base
+            or baseline != self.base
         ):
             raise ValueError("The stopped task baseline changed. Review before continuing.")
         from mcloop.main import _enforce_canonical_inputs

@@ -41,7 +41,6 @@ class _McloopState:
 
 def _mcloop_setup_crash_handlers():
     error_dir = _mcloop_Path(".mcloop")
-    error_dir.mkdir(parents=True, exist_ok=True)
     error_path = error_dir / "errors.json"
 
     def _write_error(report):
@@ -57,6 +56,7 @@ def _mcloop_setup_crash_handlers():
         report["id"] = _mcloop_hashlib.md5(raw).hexdigest()[:8]
         entries.append(report)
         try:
+            error_dir.mkdir(parents=True, exist_ok=True)
             error_path.write_text(_mcloop_json.dumps(entries, indent=2) + "\n")
         except OSError:
             pass
