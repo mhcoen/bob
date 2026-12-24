@@ -509,6 +509,29 @@ def test_orphan_needs_explicit_standalone(reviewed):
     assert "blocked" in review_guard.snapshot(root)
 
 
+PRIVATE_SETTINGS = (".duplo/duplo.json", ".mcloop/config.json")
+
+
+@pytest.mark.parametrize("name", PRIVATE_SETTINGS)
+def test_held_private_settings_must_be_untracked_or_clean(history, name):
+    from mcloop import desktop
+
+    root, _, held, session = history
+    target = session.run["target"]
+    path = root / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("{}")
+    command(root, "add", name)
+    with pytest.raises(ValueError, match="staged") as error:
+        desktop.held_tip(root, held, target, destination(root))
+    assert name in str(error.value)
+    command(root, "commit", "-qm", "Track project settings")
+    path.write_text('{"changed":true}')
+    with pytest.raises(ValueError, match="reviewed documents") as error:
+        desktop.held_tip(root, held, target, destination(root))
+    assert name in str(error.value)
+
+
 @pytest.mark.parametrize("advanced", [False, True])
 def test_publish_held_without_dispatch(reviewed, monkeypatch, advanced):
     from mcloop import checks, desktop, main, task_review
@@ -576,31 +599,61 @@ def test_publish_held_without_dispatch(reviewed, monkeypatch, advanced):
     (root / "task").write_text("personal edit")
     (root / "notes").write_text("private notes")
     command(root, "add", "task")
-    with pytest.raises(ValueError, match="staged"):
+    with pytest.raises(ValueError, match="staged.*task"):
         desktop.held_tip(root, revision, session.run["target"], destination(root))
     command(root, "restore", "--staged", "--", "task")
     config = root / "mcloop.json"
     config.write_text("{}")
-    with pytest.raises(ValueError, match="reviewed documents"):
+    with pytest.raises(ValueError, match="reviewed documents.*mcloop.json"):
         desktop.held_tip(root, revision, session.run["target"], destination(root))
     config.unlink()
+    for name in PRIVATE_SETTINGS:
+        path = root / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("{}")
+        assert (
+            command(root, "status", "--porcelain", "-uall", "--", name).strip()
+            == f"?? {name}".encode()
+        )
     tip = desktop.held_tip(root, revision, session.run["target"], destination(root))
     preview = fingerprint(root, "old")
     assert preview["review"]["baseline"]
-    session.run.update(
-        review=preview["review"],
-        id="publish",
-        root=str(root),
-        before=tip,
-        documents=[],
-        held=False,
-        delivery=None,
-        publishTip=tip,
-        previous="old",
-        mode="reverify",
-        token=preview["token"],
-        push=True,
+    desktop.store(
+        session.folder / "state",
+        dict(
+            session.run, root=str(root), id="old", heldClient="claude", delivery=None, held=False
+        ),
     )
+    # Exercise launch approval, then run the worker here with scripted checks.
+    spawn = desktop.subprocess.Popen
+
+    def launch(args, **kwargs):
+        if args[1:2] == ["-IBu"]:
+            return SimpleNamespace(wait=lambda: 0)
+        return spawn(args, **kwargs)
+
+    with monkeypatch.context() as context:
+        context.setattr(desktop.subprocess, "Popen", launch)
+        run = desktop.start(
+            session.folder,
+            root,
+            "python",
+            preview,
+            dict(
+                confirm=True,
+                mode="reverify",
+                client="claude",
+                token=preview["token"],
+                previous="old",
+                push=True,
+                includeEarlier=True,
+                reverify=revision,
+                reverifyTip=tip,
+            ),
+        )
+    assert run["publishTip"] == tip
+    session.run.clear()
+    session.run.update(run)
     monkeypatch.setattr(display, "operator", session)
     monkeypatch.setattr(
         checks, "run_checks", lambda *a, **k: checks.CheckResult(True, "OK", "test")
@@ -615,7 +668,10 @@ def test_publish_held_without_dispatch(reviewed, monkeypatch, advanced):
     assert (root / "notes").read_text() == "private notes"
     assert command(root, "show", ":task") == committed
     assert command(remote, "show", "main:task") == committed
-    assert not command(remote, "ls-tree", "main", "--", "notes")
+    assert not command(remote, "ls-tree", "main", "--", "notes", *PRIVATE_SETTINGS)
+    assert not command(root, "ls-files", "--", *PRIVATE_SETTINGS)
+    for name in PRIVATE_SETTINGS:
+        assert (root / name).read_text() == "{}"
     assert session.run["heldRevision"] is None
 
 

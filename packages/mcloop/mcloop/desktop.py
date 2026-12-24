@@ -255,19 +255,18 @@ def held_tip(root, held, earlier, target):
     for entry in status.split(b"\0"):
         if not entry:
             continue
+        name = os.fsdecode(entry[3:])
         if entry[:2] not in (b" M", b" D", b" T", b"??"):
             raise ValueError(
-                "Resolve conflicts and commit or clear staged changes before verification."
+                f"Resolve conflicts and clear staged changes for {name!r} before verification."
             )
-        name = os.fsdecode(entry[3:])
-        if entry[:2] == b"??" and name in (
-            ".duplo/design-plan.json",
-            ".duplo/software-design.json",
-        ):
-            continue  # Private receipts are checked separately and never committed.
+        if entry[:2] == b"??" and name.startswith((".duplo/", ".mcloop/")):
+            # Private state stays outside the committed tree. Review evidence
+            # is checked independently against the live inputs.
+            continue
         if name in protected:
             raise ValueError(
-                "Commit reviewed documents and reconcile changed review inputs or settings."
+                f"Reconcile reviewed documents, inputs or settings before verification ({name!r})."
             )
     return head
 
