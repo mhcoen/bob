@@ -25,7 +25,7 @@ from . import review_guard, worker_identity
 
 VERSION = 2
 ACTIVE = ("starting", "running", "waiting")
-MODES = ("one", "stage", "all", "verify", "adopt")
+MODES = ("one", "stage", "all", "verify", "adopt", "reverify")
 CLIENTS = ("claude", "codex")
 
 
@@ -112,7 +112,7 @@ def control(folder: Path, packet: dict, current: dict) -> None:
     if packet["op"] == "guide_run":
         note = instruction(packet.get("text", ""))
         path = note_path(folder, current)
-        if current["mode"] in ("adopt", "verify", "publish") or not note:
+        if current["mode"] in ("adopt", "verify", "publish", "reverify") or not note:
             raise ValueError("Give the next editor an instruction.")
         if packet.get("notes") != current.get("notes", 0) or path.exists():
             raise ValueError("The queue changed. Check McLoop before adding another instruction.")
@@ -419,7 +419,14 @@ def start(
         raise ValueError("Review and approve the initial Git commit first.")
     if mode not in MODES or client not in CLIENTS:
         raise ValueError("Choose a run scope and subscription.")
-    if not retry_push and mode != "verify" and preview.get("review", {}).get("blocked"):
+    approval = preview.get("review", {})
+    standalone = (
+        approval.get("standaloneAvailable")
+        and packet.get("standalone") is True
+        and mode in ("one", "stage", "all")
+        and not retry_push
+    )
+    if not standalone and not retry_push and mode != "verify" and approval.get("blocked"):
         raise ValueError(preview["review"]["blocked"])
     push = mode != "verify" and packet.get("push") is True
     if push and not preview["target"]:
@@ -456,8 +463,9 @@ def start(
         previous = load(folder / "state")
         if (
             previous.get("root") == str(root)
-            and previous.get("review")
-            and not preview.get("review")
+            and (previous.get("review", {}).get("baseline") or previous.get("enrolled"))
+            and not approval.get("baseline")
+            and mode != "verify"
             and not retry_push
         ):
             raise ValueError("Restore the missing review evidence before starting more work.")
@@ -466,7 +474,21 @@ def start(
         if packet.get("previous") != previous.get("id", ""):
             raise ValueError("This start was already superseded.")
         held = previous.get("heldRevision") if previous.get("root") == str(root) else None
+        if mode == "reverify" and not (push and held):
+            raise ValueError("Select the held revision and approve publication first.")
         if held and push and not retry_push:
+            if (
+                mode != "reverify"
+                or git(root, "rev-parse", "HEAD") != held
+                or preview["documents"]
+            ):
+                raise ValueError(
+                    "Reverify the exact held commit first. Restore its branch and clean documents."
+                )
+            if preview["target"] != previous.get("heldTarget", previous.get("target")):
+                raise ValueError(
+                    "Restore the held push destination and branch before verification."
+                )
             if packet.get("reverify") != held or client != previous.get("heldClient"):
                 raise ValueError(
                     "Approve verification with the original editor and independent reviewer first."
@@ -474,10 +496,19 @@ def start(
         now = time.time()
         run = dict(
             heldRevision=held,
+            heldTarget=previous.get("heldTarget", previous.get("target")) if held else None,
+            enrolled=bool(
+                approval.get("baseline")
+                or (
+                    previous.get("root") == str(root)
+                    and (previous.get("enrolled") or previous.get("review", {}).get("baseline"))
+                )
+            ),
+            standalone=approval if standalone else None,
             heldClient=previous.get("heldClient"),
             version=VERSION,
             build=preview["build"],
-            review=preview.get("review", {}),
+            review={} if standalone else approval,
             id=uuid4().hex,
             previous=packet["previous"],
             token=preview["token"],
@@ -512,7 +543,7 @@ def start(
         elif retry_push:
             raise ValueError("This push has already been resolved.")
         note = instruction(packet.get("instruction", ""))
-        if note and mode != "verify":
+        if note and mode not in ("verify", "reverify"):
             store(note_path(folder, run), {"text": note})
         if previous:
             note_path(folder, previous).unlink(missing_ok=True)
@@ -614,7 +645,9 @@ def execute(session):
     root = Path.cwd()
     if str(root) != r["root"] or fingerprint(root, r["previous"])["token"] != r["token"]:
         raise ValueError("Checkout changed before startup. Review again.")
-    if r["mode"] not in ("publish", "verify") and r["review"] != review_guard.snapshot(root):
+    if r["mode"] not in ("publish", "verify") and (
+        r.get("standalone") or r["review"]
+    ) != review_guard.snapshot(root):
         raise ValueError("Review changed after preview.")
     if r["mode"] == "publish":
         from mcloop.managed import publish
@@ -654,10 +687,14 @@ def execute(session):
 
         with Candidate(session, root) as candidate:
             session.candidate = candidate
-            if r.get("heldRevision") and r["push"]:
+            if r["mode"] == "reverify":
+                from mcloop.managed import publish
+
                 with completion.project_owner(root):
                     completion.require_reconciled(root)
                     candidate.reverify_held()
+                    publish(session, root, r["heldRevision"])
+                    return "published", "Verified and published the held commit. No task started."
             if r["mode"] == "adopt":
                 with completion.project_owner(root):
                     completion.require_reconciled(root)

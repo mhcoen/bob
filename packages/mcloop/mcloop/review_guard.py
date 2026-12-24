@@ -8,12 +8,20 @@ from . import worker_identity
 
 
 def snapshot(root):
-    from duplo.review_status import inspect, read, sha
+    from duplo.review_status import bound, inspect, read, sha
 
     fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
     try:
         raw = read(fd, ".duplo/design-plan.json")
         if raw is None and read(fd, ".duplo/reviewed-plan") is None:
+            plan = read(fd, "PLAN.md")
+            if bound(plan):
+                return dict(
+                    blocked="This plan cites a design without a local plan receipt. "
+                    "Restore review evidence or review on this Mac.",
+                    standaloneAvailable=True,
+                    plan=sha(plan),
+                )
             return {}
         design = read(fd, ".duplo/software-design.json")
         status = inspect(fd, root)
@@ -126,3 +134,12 @@ def finish(root, run, intent):
         record["observations"][1]["commit_hash"] = intent["revision"]
         atomic_write_json(directory / (record["id"] + ".json"), record)
     run["review"]["files"]["PLAN.md"] = intent["reviewedPlan"]
+
+
+def checklist(plan):
+    """Only an exact generated binding may change without changing task identity."""
+    import re
+
+    from duplo.review_status import BINDING, sha
+
+    return sha(re.sub(BINDING, "", plan.read_bytes().decode(), flags=re.MULTILINE).encode())

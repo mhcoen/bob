@@ -474,7 +474,9 @@ def test_held_range_requires_passing_checks_and_independent_review(reviewed, mon
     with Candidate(session, root) as work:
         plan = work.path / "PLAN.md"
         revision = work.complete("one", [find_next(parse(plan))], plan, reason="Confirmed")
-    session.run.update(id="next", before=revision, documents=[], heldRevision=revision)
+    session.run.update(
+        id="next", mode="reverify", before=revision, documents=[], heldRevision=revision
+    )
     monkeypatch.setattr(display, "operator", session)
     with Candidate(session, root) as work:
         session.candidate = work
@@ -494,3 +496,111 @@ def test_held_range_requires_passing_checks_and_independent_review(reviewed, mon
         monkeypatch.setattr(task_review, "review_task", review)
         work.reverify_held()
         assert session.run["reverified"] == revision
+
+
+def test_orphan_needs_explicit_standalone(reviewed):
+    from mcloop import review_guard
+
+    root, _, _, _ = reviewed
+    (root / ".duplo/design-plan.json").unlink()
+    assert review_guard.snapshot(root)["standaloneAvailable"]
+    (root / ".duplo/reviewed-plan").touch()
+    assert "standaloneAvailable" not in review_guard.snapshot(root)
+    assert "blocked" in review_guard.snapshot(root)
+
+
+def test_publish_held_without_dispatch(reviewed, monkeypatch):
+    from mcloop import checks, desktop, main, task_review
+
+    root, remote, _, session = reviewed
+    session.run.update(client="claude")
+    with Candidate(session, root) as work:
+        plan = work.path / "PLAN.md"
+        revision = work.complete("last", [find_next(parse(plan))], plan, reason="Confirmed")
+    for name in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "CODEX_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENROUTER_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(root)
+    preview = fingerprint(root, "old")
+    session.run.update(
+        id="publish",
+        root=str(root),
+        before=revision,
+        documents=[],
+        heldRevision=revision,
+        previous="old",
+        mode="reverify",
+        token=preview["token"],
+        push=True,
+    )
+    monkeypatch.setattr(display, "operator", session)
+    monkeypatch.setattr(
+        checks, "run_checks", lambda *a, **k: checks.CheckResult(True, "OK", "test")
+    )
+    monkeypatch.setattr(
+        task_review, "review_task", lambda *a, **k: task_review.TaskReview(True, "passed")
+    )
+    monkeypatch.setattr(main, "run_loop", lambda *a, **k: pytest.fail("dispatched editor"))
+    assert desktop.execute(session)[0] == "published"
+    assert command(remote, "rev-parse", "main").decode().strip() == revision
+    assert session.run["heldRevision"] is None
+
+
+def test_binding_only_does_not_lose_stopped_task(reviewed):
+    import re
+
+    from mcloop.review_guard import checklist
+
+    root, _, _, _ = reviewed
+    path = root / "PLAN.md"
+    original = checklist(path)
+    before = path.read_text()
+    updated = re.sub(r"sha256:[0-9a-f]{64}", "sha256:" + "f" * 64, before)
+    assert updated != before
+    path.write_text(updated)
+    assert checklist(path) == original
+    path.write_text(updated.replace("[ ]", "[x]", 1))
+    assert checklist(path) != original
+
+
+def test_advanced_head_blocks_held_publish(history, tmp_path):
+    from mcloop import desktop
+
+    root, remote, held, session = history
+    command(root, "commit", "--allow-empty", "-qm", "Advanced tip")
+    folder = tmp_path / "control"
+    folder.mkdir()
+    desktop.store(
+        folder / "state",
+        dict(
+            id="held",
+            root=str(root),
+            heldRevision=held,
+            heldClient="claude",
+            heldTarget=session.run["target"],
+        ),
+    )
+    preview = fingerprint(root, "held")
+    with pytest.raises(ValueError, match="exact held commit"):
+        desktop.start(
+            folder,
+            root,
+            None,
+            preview,
+            dict(
+                confirm=True,
+                token=preview["token"],
+                mode="reverify",
+                push=True,
+                includeEarlier=True,
+                reverify=held,
+                client="claude",
+                previous="held",
+            ),
+        )
+    assert command(remote, "rev-parse", "main").decode().strip() != held

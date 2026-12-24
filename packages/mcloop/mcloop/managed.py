@@ -69,7 +69,10 @@ def publish(session, root, revision):
                 review_guard.check(root, session.run, settled=True)
             except (ValueError, OSError) as exc:
                 session.publish(
-                    held=True, heldRevision=revision, heldClient=session.run.get("client")
+                    held=True,
+                    heldTarget=target,
+                    heldRevision=revision,
+                    heldClient=session.run.get("client"),
                 )
                 raise display.PublicationPaused(
                     f"Kept {revision[:12]} locally. {exc} Reverify before publication."
@@ -284,7 +287,8 @@ class Candidate:
         self.input_modes = {name: (path / name).stat().st_mode for name in self.included}
         from mcloop.main import _ensure_bugs_file
 
-        _ensure_bugs_file(path / "BUGS.md")
+        if self.session.run.get("mode") != "reverify":
+            _ensure_bugs_file(path / "BUGS.md")
         # Ignore-only local context stays on the owner Mac, outside the task
         # tree. Its live digest is still checked at each boundary.
         if self.reviewed:
@@ -312,13 +316,15 @@ class Candidate:
 
         run = self.session.run
         held = run["heldRevision"]
-        if git(self.path, "merge-base", held, self.base) != held:
+        if held != self.base:
             raise ValueError("Reconcile the branch with the held revision first.")
         base = git(self.path, "rev-parse", held + "^")
         self.check_review(settled=True)
         policy = task_review.load_policy(self.path)
         paths = git(self.path, "diff", "--name-only", "-z", base, "--").split("\0")
         tree = self.candidate_tree()
+        if tree != git(self.path, "rev-parse", held + "^{tree}"):
+            raise ValueError("Verification inputs differ from the held commit. Reconcile first.")
         result = require_executed(
             checks.run_checks(self.path, changed_files=[p for p in paths if p])
         )
@@ -354,6 +360,7 @@ class Candidate:
                 label=task.text,
                 taskID=task.task_id,
                 client=self.session.run["client"],
+                checklist=review_guard.checklist(plan),
                 digest=hashlib.sha256(plan.read_bytes()).hexdigest(),
             ),
         )
@@ -440,7 +447,10 @@ class Candidate:
             or task.task_id != record["taskID"]
             or is_auto_task(task)
             or is_user_task(task)
-            or hashlib.sha256(plan.read_bytes()).hexdigest() != record["digest"]
+            or (
+                hashlib.sha256(plan.read_bytes()).hexdigest() != record["digest"]
+                and not (self.reviewed and record.get("checklist") == review_guard.checklist(plan))
+            )
         ):
             raise ValueError("The checklist changed since this task stopped.")
         self.prepare_manual()
