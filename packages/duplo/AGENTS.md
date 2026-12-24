@@ -624,8 +624,8 @@ ID comments, preserving the sequence when a saved plan is extended.
 
 ### tests/
 
-`test_review_policy.py` pins workflows, inline literals, built-in checks and rule versions
-by name in `tests/fixtures/review_assets.json`.
+`test_review_policy.py` pins workflows, inline literals, built-in checks, rule versions and
+the syntax of named acceptance and check-building functions in `tests/fixtures/review_assets.json`.
 For changed review semantics bump the affected version in `review_policy.py`, then
 update the test pin. For compatible edits re-pin with the reason in the commit.
 
