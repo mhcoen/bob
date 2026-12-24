@@ -199,6 +199,7 @@ def generate_revision(
                 "baseline": sha(prior),
                 "limits": limits,
                 "design": record["design_digest"],
+                "inputs": record["input_digest"],
                 "implementation": Path(__file__).read_text()
                 + Path(__file__).with_name("revision_edits.py").read_text(),
             }
@@ -300,7 +301,8 @@ def generate_revision(
                     previous=sha(prior),
                     design=sha((root / ".duplo/software-design.json").read_bytes()),
                     receipt=dict(
-                        schema_version=1,
+                        schema_version=2,
+                        design_input_digest=record["input_digest"],
                         design_digest=record["design_digest"],
                         candidate=text,
                         candidate_digest=_digest(text),

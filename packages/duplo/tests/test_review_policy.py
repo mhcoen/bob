@@ -235,6 +235,7 @@ def _review_assets():
         "design_plan": ("_validate_review", "generate_design_plan"),
         "plan_revision": ("generate_revision",),
         "desktop_review": ("existing_plan",),
+        "review_policy": ("plan_binding",),
         "review_status": ("accepted", "criteria_for", "inspect"),
         "software_design": ("validate_design", "_validate_verdict"),
     }.items():

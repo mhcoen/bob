@@ -63,10 +63,13 @@ def capture(root, stage, kind, objective="", selected=None, correction=None, pro
                 if previous_plan.get("accepted") is True:
                     baseline = previous_plan["candidate"]
                     if (
-                        previous_plan.get("schema_version") != 1
+                        type(previous_plan.get("schema_version")) is not int
+                        or previous_plan["schema_version"] not in (1, 2)
                         or digest(baseline) != previous_plan["candidate_digest"]
                     ):
                         raise ValueError("Restore the accepted plan receipt before review.")
+                    # Only a historical progress baseline. Even a stale plan
+                    # must retain verified completions during fresh review.
                     approved = []
                     current = (read(fd, PLAN) or b"").decode()
                     if not progress(fd, root, baseline, current, verified=approved)[0]:
@@ -177,6 +180,15 @@ def capture(root, stage, kind, objective="", selected=None, correction=None, pro
         folder=[root.stat().st_dev, root.stat().st_ino],
         snapshots=[x["name"] for x in inputs.get("desktop_snapshots", [])],
     )
+    if kind == "design":
+        last = next((a for a in reversed(previous) if a.get("accepted")), {})
+        removed = [
+            v["name"]
+            for v in last.get("inputs", {}).get("desktop_snapshots", [])
+            if v not in (selected or [])
+        ]
+        if removed:
+            summary["omitted"] = removed
     if kind != "design":
         summary["criteria"] = criteria
         if original:
@@ -292,7 +304,8 @@ def existing_plan(stage, original, session, record, summary, spec):
     atomic_write_json(
         stage / RECEIPT,
         dict(
-            schema_version=1,
+            schema_version=2,
+            design_input_digest=record["input_digest"],
             design_digest=record["design_digest"],
             candidate=text,
             candidate_digest=digest(text),
@@ -321,6 +334,8 @@ def generate(root, job, request, invoke=None):
         request.get("correction"),
         request.get("provider"),
     )
+    if summary.get("omitted") and request.get("omitApproval") != summary["token"]:
+        raise ValueError("Confirm the omitted snapshots before review.")
     if summary["token"] != request["token"]:
         raise ValueError("Review inputs changed. Preview again.")
 
@@ -363,7 +378,9 @@ def generate(root, job, request, invoke=None):
     session.correction = request.get("correction")
     doc, evidence = files_for(summary["kind"])
     if doc == DESIGN:
-        record = software_design.ensure_design(stage, inputs, refresh=True, session=session)
+        record = software_design.ensure_design(
+            stage, inputs, refresh=True, session=session, discard_snapshots=True
+        )
         state = json.loads((stage / STATE).read_text())
         record = state["attempts"][-1]
         record["log_path"] = "Bob private review " + job.name + " / " + session.current["id"]

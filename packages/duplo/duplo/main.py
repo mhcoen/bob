@@ -292,6 +292,11 @@ def _cli_main() -> None:
             "--refresh", action="store_true", help="Review a new design revision."
         )
         design_parser.add_argument(
+            "--discard-snapshots",
+            action="store_true",
+            help="Allow --refresh to drop previously approved desktop snapshots.",
+        )
+        design_parser.add_argument(
             "--plan",
             action="store_true",
             help="Generate or resume the phased implementation plan after design review.",

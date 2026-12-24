@@ -45,10 +45,16 @@ def run_design(args: argparse.Namespace) -> None:
     root = Path.cwd()
     with project_owner(root):
         spec, inputs = prepare_inputs(root, reuse_supplements=not args.refresh)
+        from duplo.software_design import check_supplements
+
+        discard = args.refresh and getattr(args, "discard_snapshots", False)
+        check_supplements(root, inputs, discard)
         from duplo.bounded_review import ReviewSession
 
         session = ReviewSession(root, reset=getattr(args, "new_review_budget", False))
-        record = ensure_design(root, inputs, refresh=args.refresh, session=session)
+        record = ensure_design(
+            root, inputs, refresh=args.refresh, session=session, discard_snapshots=discard
+        )
         print(f"Reviewed design: SOFTWARE_DESIGN.md ({record['id']})", flush=True)
         if not args.plan:
             return

@@ -201,6 +201,25 @@ def _plan_policy(procedure, criteria, route, reviewer, correction):
     return dict(kind="plan", version=3, rules=digest(rules), **rules)
 
 
+def plan_binding(plan, record, history):
+    """A prior plan is reusable only against the exact accepted design inputs."""
+    version = plan.get("schema_version")
+    if type(version) is not int or version not in (1, 2):
+        return False
+    if plan.get("design_digest") != record["design_digest"]:
+        return False
+    if version == 2 or "design_input_digest" in plan:
+        return plan.get("design_input_digest") == record["input_digest"]
+    # Format 1 cannot disambiguate two approvals of the same design.
+    if any("site" in x for x in record["inputs"].get("desktop_snapshots", [])):
+        return False
+    return all(
+        a.get("input_digest") == record["input_digest"]
+        for a in history
+        if a.get("accepted") and a.get("design_digest") == record["design_digest"]
+    )
+
+
 def plan_procedure(receipt, criteria):
     proposed = receipt.get("policy", {})
     if proposed.get("version") in (2, 3):

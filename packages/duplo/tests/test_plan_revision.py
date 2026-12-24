@@ -56,7 +56,12 @@ def project(tmp_path, monkeypatch, real_local_git):
             "consequences": "Preserve its ports",
         }
     ]
-    record = {"inputs": {}, "design": design, "design_digest": "accepted"}
+    record = {
+        "inputs": {},
+        "input_digest": "reviewed-inputs",
+        "design": design,
+        "design_digest": "accepted",
+    }
     monkeypatch.setattr(revision, "_read_state", lambda root: {"attempts": [record]})
     monkeypatch.setattr(revision, "require_design", lambda root, inputs: record)
     monkeypatch.setattr(

@@ -233,16 +233,20 @@ def apply_revision(plan_path: Path, receipt_path: Path) -> None:
         if evidence:
             import os
 
-            from duplo.review_policy import digest, plan_procedure
+            from duplo.review_policy import digest, plan_binding, plan_procedure
             from duplo.review_status import criteria_for
+            from duplo.software_design import _read_state, require_design
 
             fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 policy = plan_procedure(evidence["receipt"], criteria_for(fd))
             finally:
                 os.close(fd)
+            attempts = _read_state(root)["attempts"]
+            active = require_design(root, attempts[-1]["inputs"])
             if (
-                policy != "revision"
+                not plan_binding(evidence["receipt"], active, attempts)
+                or policy != "revision"
                 or target.is_symlink()
                 or evidence["receipt"]["candidate_digest"] != digest(proposed)
                 or evidence["receipt"]["candidate"] != proposed

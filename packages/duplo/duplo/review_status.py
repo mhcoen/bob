@@ -364,10 +364,10 @@ def inspect(fd, root, *, verified=None):
                 ["plan"],
             )
         plan = json.loads(receipt)
-        if type(plan["schema_version"]) is not int or plan["schema_version"] != 1:
-            raise ValueError
-        if plan["design_digest"] != result["design"]:
-            return stale("Design")
+        from .review_policy import plan_binding
+
+        if not plan_binding(plan, record, state["attempts"]):
+            return stale("Design or its reviewed inputs")
         criteria = criteria_for(fd)
         procedure = plan_procedure(plan, criteria)
         if not procedure:

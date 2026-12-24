@@ -279,11 +279,24 @@ def require_design(root: Path, inputs: dict) -> dict:
     return dict(record)
 
 
-def ensure_design(root: Path, inputs: dict, *, refresh: bool = False, session=None) -> dict:
+def check_supplements(root, inputs, discard=False):
+    prior = next((a for a in reversed(_read_state(root)["attempts"]) if a["accepted"]), {})
+    old = prior.get("inputs", {}).get("desktop_snapshots", [])
+    if old and not discard and inputs.get("desktop_snapshots") != old:
+        raise SoftwareDesignError(
+            "This would replace accepted desktop snapshots. "
+            "Review the selection in Bob or explicitly use duplo design --refresh --discard-snapshots."
+        )
+
+
+def ensure_design(
+    root: Path, inputs: dict, *, refresh: bool = False, session=None, discard_snapshots=False
+) -> dict:
     """Reuse current evidence or run the review workflow under project ownership."""
     root = root.resolve()
     with project_owner(root):
         state = _read_state(root)
+        check_supplements(root, inputs, discard_snapshots)
         previous = state["attempts"][-1] if state["attempts"] else None
         if (
             previous
