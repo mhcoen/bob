@@ -1,0 +1,412 @@
+"""Explicit desktop review stages. The model works on a private input snapshot."""
+
+from __future__ import annotations
+
+import contextlib
+import difflib
+import json
+import os
+import sys
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+from uuid import uuid4
+
+from bob_tools.json_state import atomic_write_json
+from bob_tools.models import independent
+from bob_tools.planfile import PlanValidationError, parse_plan, render_plan, save, validate_plan
+from bob_tools.planfile.milestones import validate_milestones
+from mcloop import completion, worker_identity
+from mcloop.plan_revision import validate_revision
+from orchestra import billing
+
+from . import bounded_review, design_plan, software_design
+from .design_command import prepare_inputs
+from .file_ops import project_owner
+from .review_policy import digest, policy
+from .review_status import PLAN_CHECKS, read, sha
+from .revision_edits import EDIT_INSTRUCTIONS, apply_edits, plan_hash
+from .spec_reader import read_spec
+
+DESIGN = "SOFTWARE_DESIGN.md"
+PLAN = "PLAN.md"
+STATE = ".duplo/software-design.json"
+RECEIPT = ".duplo/design-plan.json"
+
+
+def files_for(kind):
+    return (DESIGN, STATE) if kind == "design" else (PLAN, RECEIPT)
+
+
+def capture(root, stage, kind, objective="", selected=None):
+    """Run spec parsing only against copied inputs. Preview never deploys a workflow."""
+    if (
+        kind not in ("design", "plan", "revise")
+        or not isinstance(objective, str)
+        or len(objective) > 4000
+    ):
+        raise ValueError("Choose design, plan or revision and a short objective.")
+    from .review_status import inspect
+
+    if kind in ("plan", "revise"):
+        fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            status = inspect(fd, root)
+        finally:
+            os.close(fd)
+        if status["state"] == "gap":
+            raise ValueError(
+                "Unexplained progress. Reconcile the missing completion before review."
+            )
+    stage.mkdir(exist_ok=True, mode=0o700)
+    files = {}
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+
+        def copy(name, write=True):
+            data = read(fd, name)
+            files[name] = sha(data)
+            if data is not None and write:
+                path = stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            return data
+
+        for name in (
+            "SPEC.md",
+            "local.md",
+            ".duplo/duplo.json",
+            ".duplo/review-limits.json",
+            ".orchestra/config.json",
+            STATE,
+        ):
+            copy(name)
+        prior = copy(DESIGN, kind != "design")
+        original = copy(PLAN, False)
+        copy(RECEIPT, False)
+        spec = read_spec(target_dir=stage)
+        if not spec:
+            raise ValueError("Apply SPEC.md before requesting review.")
+        if spec.architecture.strip() and not spec.platform_entries:
+            raise ValueError(
+                "Give Architecture a structured stack (for example, '- platform: macos' followed by '  language: swift') so preview needs no model."
+            )
+        for ref in spec.references:
+            if ref.proposed or set(ref.roles) & {"ignore", "counter-example"}:
+                continue
+            if not ref.path.startswith("ref/") or copy(ref.path) is None:
+                raise ValueError("Missing review reference: " + ref.path)
+    finally:
+        os.close(fd)
+    spec, inputs = prepare_inputs(stage)
+    previous = software_design._read_state(stage)["attempts"]
+    if kind == "design":
+        if (
+            previous
+            and previous[-1].get("accepted")
+            and prior == software_design.render_design(previous[-1]).encode()
+        ):
+            (stage / DESIGN).write_bytes(prior)
+        if prior and not (stage / DESIGN).exists():
+            inputs["reference_text"]["Existing design for consideration"] = prior.decode()
+        if selected:
+            inputs["desktop_snapshots"] = selected
+    else:
+        if not previous or not previous[-1]["accepted"] or not prior:
+            raise ValueError("Apply the reviewed design first.")
+        saved = previous[-1]["inputs"]
+        if "desktop_snapshots" in saved:
+            inputs["desktop_snapshots"] = saved["desktop_snapshots"]
+        if "Existing design for consideration" in saved["reference_text"]:
+            inputs["reference_text"]["Existing design for consideration"] = saved[
+                "reference_text"
+            ]["Existing design for consideration"]
+        if software_design.render_design(previous[-1]).encode() != prior:
+            raise ValueError("The design changed. Revisit design review.")
+        software_design.require_design(stage, inputs)
+    if kind == "revise" and (not original or not objective.strip()):
+        raise ValueError("Describe the revision to the existing plan.")
+    if kind == "design":
+        config, _ = software_design._configuration(stage)
+        roles = config.roles
+    else:
+        author, reviewer, criteria = design_plan._actors(stage)
+        roles = dict(author=author, reviewer=reviewer)
+    independent(roles["author"], roles["reviewer"], roles.get("judge_role"))
+    limits = bounded_review.ReviewLimits(
+        **json.loads(
+            (stage / ".duplo/review-limits.json").read_text()
+            if (stage / ".duplo/review-limits.json").exists()
+            else "{}"
+        )
+    )
+    limits.validate()
+    names = {k: v.model for k, v in roles.items()}
+    if kind == "design":
+        # Preserve the supplied snapshots only inside the approved evidence.
+        # They do not imply access to the user's other conversation materials.
+        if selected and sum(len(x["text"].encode()) for x in selected) > 120000:
+            raise ValueError("Select fewer reference snapshots.")
+    summary = dict(
+        kind=kind,
+        files=files,
+        roles=names,
+        limits=asdict(limits),
+        objective=objective,
+        inputs=digest(inputs),
+        root=str(root),
+        folder=[root.stat().st_dev, root.stat().st_ino],
+        snapshots=[x["name"] for x in inputs.get("desktop_snapshots", [])],
+    )
+    if kind != "design":
+        summary["criteria"] = criteria
+    summary["token"] = digest(summary)
+    return summary, spec, inputs, original
+
+
+def existing_plan(stage, original, session, record, summary):
+    """Review an existing plan as a whole, retaining task ownership and statuses."""
+    from bob_tools.planfile.preflight import _normalize_to_constructed
+    from .review_policy import legacy_plan_digest
+
+    before = parse_plan(original.decode())
+    try:
+        validate_plan(before, constructed=True, require_acceptance=False)
+    except PlanValidationError:
+        before = _normalize_to_constructed(before)
+    author, reviewer, criteria = design_plan._actors(stage)
+    context = dict(
+        original_plan=render_plan(before),
+        base_sha256=plan_hash(before),
+        specification=record["inputs"],
+        design=record["design"],
+        objective=summary["objective"],
+        criteria=criteria,
+    )
+    candidate = before
+    if summary["kind"] == "revise":
+        edits = bounded_review.parse_object(
+            session.call("revision-author", author, EDIT_INSTRUCTIONS, context)
+        )
+        candidate = apply_edits(before, edits)
+    validate_revision(before, candidate)
+    validate_milestones(candidate, required=True)
+    required = dict.fromkeys(PLAN_CHECKS, True)
+    required.update({c["id"]: c.get("required", True) for c in criteria})
+    text = render_plan(candidate)
+    verdict = bounded_review.parse_object(
+        session.call(
+            "plan-review",
+            reviewer,
+            "Review the complete proposed plan against the design, original and objective. "
+            "Reject missing requirements, changed past work, unsafe dependencies or inadequate "
+            "checks. Return only JSON with decision accept or reject, checks mapping every "
+            "listed check to a boolean, and feedback explaining gaps and affected task IDs.",
+            dict(**context, candidate=text, checks=required),
+        )
+    )
+    design_plan._validate_review(verdict, required)
+    save(stage / PLAN, candidate)
+    atomic_write_json(
+        stage / RECEIPT,
+        dict(
+            schema_version=1,
+            design_digest=record["design_digest"],
+            candidate=text,
+            candidate_digest=digest(text),
+            policy_digest=legacy_plan_digest(criteria),
+            review=verdict,
+            accepted=True,
+            review_status="complete",
+            review_budget_id=session.current["id"],
+            previous_plan=sha(original),
+        ),
+    )
+
+
+def generate(root, job, request, invoke=None):
+    stage = job / "candidate"
+    summary, spec, inputs, original = capture(
+        root, stage, request["kind"], request.get("objective", ""), request.get("selected")
+    )
+    if summary["token"] != request["token"]:
+        raise ValueError("Review inputs changed. Preview again.")
+
+    def guarded_call(work, role, prompt, timeout):
+        if role.model not in summary["roles"].values():
+            raise ValueError("Model role changed. Preview again.")
+        if not invoke:
+            worker_identity.verify(request["build"], summary["kind"])
+            config = Path.home() / ".mcloop/config.json"
+            settings = json.loads(config.read_text()) if config.exists() else {}
+            if any(billing.mode(settings, p) != "subscription" for p in ("anthropic", "openai")):
+                raise ValueError("Formal reviews require subscription billing.")
+        return (invoke or bounded_review._invoke)(work, role, prompt, timeout)
+
+    from .revision_calls import RevisionSession
+
+    session = RevisionSession(stage, invoke=guarded_call)
+    doc, evidence = files_for(summary["kind"])
+    if doc == DESIGN:
+        record = software_design.ensure_design(stage, inputs, refresh=True, session=session)
+        feedback = record["verdict"]["feedback"]
+    else:
+        record = software_design.require_design(stage, inputs)
+        if original is None:
+            design_plan.generate_design_plan(stage, inputs, record, spec, session)
+        else:
+            existing_plan(stage, original, session, record, summary)
+        receipt = json.loads((stage / RECEIPT).read_text())
+        receipt["policy"] = policy("plan", receipt["policy_digest"], summary["criteria"])
+        receipt["actors"] = summary["roles"]
+        atomic_write_json(stage / RECEIPT, receipt)
+        feedback = receipt["review"]["feedback"]
+    before = job / "original"
+    before.mkdir(mode=0o700)
+    for name in (doc, evidence):
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            raw = read(fd, name)
+        finally:
+            os.close(fd)
+        if sha(raw) != summary["files"][name]:
+            raise ValueError("Project changed during review. The candidate remains private.")
+        if raw is not None:
+            (before / name).parent.mkdir(exist_ok=True)
+            (before / name).write_bytes(raw)
+    proposed = {n: sha((stage / n).read_bytes()) for n in (doc, evidence)}
+    previous = (before / doc).read_text() if (before / doc).exists() else ""
+    content = (stage / doc).read_text()
+    diff = "".join(
+        difflib.unified_diff(
+            previous.splitlines(True),
+            content.splitlines(True),
+            fromfile=doc,
+            tofile="Proposed " + doc,
+        )
+    )
+    return dict(
+        summary=summary,
+        document=doc,
+        proposed=proposed,
+        feedback=feedback[:6000],
+        diff=diff,
+        confirm=digest([summary, proposed]),
+        state="ready",
+    )
+
+
+def replace_exact(root, name, expected, content):
+    """Compare the displaced inode before installing by exclusive link."""
+    target = root / name
+    if target.parent.is_symlink() or target.is_symlink():
+        raise ValueError("Refusing symbolic link.")
+    temp = target.with_name(".review-new-" + uuid4().hex)
+    old = target.with_name(".review-old-" + uuid4().hex)
+    with temp.open("xb") as out:
+        os.fchmod(out.fileno(), 0o600)
+        out.write(content)
+        out.flush()
+        os.fsync(out.fileno())
+    try:
+        if expected != "absent":
+            target.rename(old)
+            if old.is_symlink() or not old.is_file() or sha(old.read_bytes()) != expected:
+                raise ValueError("Concurrent save detected. Compare the project again.")
+            temp.chmod(old.stat().st_mode & 0o777)
+        os.link(temp, target)
+    except BaseException:
+        if old.exists():
+            try:
+                os.link(old, target, follow_symlinks=False)
+            except OSError as exc:
+                raise ValueError("Preserved concurrent edits at " + str(old)) from exc
+            old.unlink()
+        raise
+    else:
+        old.unlink(missing_ok=True)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def apply(root, job, result, confirm):
+    summary = result["summary"]
+    proposed = result["proposed"]
+    if confirm != digest([summary, proposed]) or result["state"] not in ("ready", "applying"):
+        raise ValueError("Compare this reviewed candidate again.")
+    if summary["root"] != str(root) or summary["folder"] != [
+        root.stat().st_dev,
+        root.stat().st_ino,
+    ]:
+        raise ValueError("Project folder changed.")
+    with project_owner(root), completion.project_owner(root):
+        completion.require_reconciled(root)
+        fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            for name, expected in summary["files"].items():
+                current = sha(read(fd, name))
+                if current != expected and not (
+                    result["state"] == "applying" and proposed.get(name) == current
+                ):
+                    raise ValueError(name + " changed. Review the new inputs before applying.")
+            if (
+                summary.get("criteria") is not None
+                and design_plan._actors(root)[2] != summary["criteria"]
+            ):
+                raise ValueError("Review criteria changed.")
+            result["state"] = "applying"
+            atomic_write_json(job / "result.json", result)
+            for name in files_for(summary["kind"]):
+                content = (job / "candidate" / name).read_bytes()
+                if sha(content) != proposed[name]:
+                    raise ValueError("Review candidate changed.")
+                if sha(read(fd, name)) != proposed[name]:
+                    replace_exact(root, name, summary["files"][name], content)
+            result["state"] = "applied"
+            atomic_write_json(job / "result.json", result)
+        finally:
+            os.close(fd)
+    return {"state": "applied"}
+
+
+def command(request):
+    root = Path(request["root"])
+    action = request["action"]
+    worker_identity.verify(request["build"], "apply" if action == "apply" else request["kind"])
+    if request.get("folder") and request["folder"] != [root.stat().st_dev, root.stat().st_ino]:
+        raise ValueError("Working folder replaced.")
+    if action == "preview":
+        with tempfile.TemporaryDirectory() as tmp:
+            return capture(
+                root,
+                Path(tmp),
+                request["kind"],
+                request.get("objective", ""),
+                request.get("selected"),
+            )[0]
+    job = Path(request["job"])
+    if action == "apply":
+        return apply(root, job, json.loads((job / "result.json").read_text()), request["confirm"])
+    if action != "generate":
+        raise ValueError("Unknown review action")
+    with project_owner(root), completion.project_owner(root):
+        completion.require_reconciled(root)
+        result = generate(root, job, request)
+        atomic_write_json(job / "result.json", result)
+        return {"state": "ready"}
+
+
+if __name__ == "__main__":
+    request = json.load(sys.stdin)
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            result = command(request)
+    except Exception as exc:
+        result = dict(
+            error=str(exc)[:500]
+            if isinstance(exc, (ValueError, RuntimeError))
+            else type(exc).__name__
+        )
+        if request.get("action") == "generate":
+            atomic_write_json(Path(request["job"]) / "result.json", dict(state="failed", **result))
+    print(json.dumps(result))

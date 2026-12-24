@@ -1,0 +1,83 @@
+import json
+import os
+
+import pytest
+
+from duplo import desktop_review as dr, review_status
+from test_design_plan import BODY
+from test_software_design import install, sample_design, verdict
+
+SPEC = """## Purpose
+Build local dictation with recoverable recordings and explicit delivery ownership.
+## Architecture
+- platform: macos
+  language: swift
+  build: spm
+## Scope
+include:
+  - Dictation
+"""
+
+
+def prepare(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "app"
+    root.mkdir()
+    (root / "SPEC.md").write_text(SPEC)
+    install(monkeypatch, [sample_design()], [verdict()])
+    return root
+
+
+def stage(tmp_path, root, kind, invoke=None):
+    job = tmp_path / kind
+    job.mkdir()
+    summary = dr.capture(root, job / "preview", kind)[0]
+    result = dr.generate(root, job, summary, invoke=invoke or dr.bounded_review._invoke)
+    return job, result
+
+
+def plans(work, role, prompt, timeout):
+    if prompt.startswith("Write the complete"):
+        return BODY, "author"
+    keys = dr.PLAN_CHECKS + [x["id"] for x in dr.design_plan.PLAN_AUTHOR_CRITERIA]
+    return json.dumps(
+        dict(decision="accept", checks=dict.fromkeys(keys, True), feedback="Complete plan.")
+    ), "review"
+
+
+def test_real_review_without_publication_before_approval(tmp_path, monkeypatch):
+    root = prepare(tmp_path, monkeypatch)
+    for kind in ("design", "plan", "adopt"):
+        job, result = stage(
+            tmp_path if kind != "adopt" else tmp_path / "plan",
+            root,
+            "plan" if kind == "adopt" else kind,
+            None if kind == "design" else plans,
+        )
+        if kind != "adopt":
+            assert not (root / result["document"]).exists()
+        dr.apply(root, job, result, result["confirm"])
+        fd = os.open(root, os.O_RDONLY)
+        try:
+            assert review_status.inspect(fd, root)["state"] == (
+                "design" if kind == "design" else "current"
+            )
+        finally:
+            os.close(fd)
+
+
+def test_reject_stale_apply(tmp_path, monkeypatch):
+    root = prepare(tmp_path, monkeypatch)
+    job, result = stage(tmp_path, root, "design")
+    (root / "SPEC.md").write_text(SPEC + "revision")
+    with pytest.raises(ValueError, match="SPEC.md changed"):
+        dr.apply(root, job, result, result["confirm"])
+    assert not (root / "SOFTWARE_DESIGN.md").exists()
+
+
+def test_preview_rejects_implicit_model_call(tmp_path, monkeypatch):
+    root = prepare(tmp_path, monkeypatch)
+    (root / "SPEC.md").write_text(SPEC.replace("- platform: macos", "custom architecture"))
+    monkeypatch.setattr("duplo.build_prefs.query", lambda *a, **k: pytest.fail("Called model"))
+    with pytest.raises(ValueError, match="structured stack"):
+        dr.capture(root, tmp_path / "draft", "design")

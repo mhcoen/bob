@@ -7,7 +7,10 @@ import re
 FORMATS = {
     "SPEC.md": (
         "Use ## Purpose, ## Scope, ## Behavior, ## Architecture, ## Design and ## References "
-        "as relevant. Give observable behaviors stable R-001 style IDs and concrete examples. "
+        "as relevant. Make the Purpose concrete (at least 50 characters), and use "
+        "include: followed by indented - feature names under Scope. When the stack is known, "
+        "use - platform: NAME followed by indented language: and build: under Architecture. "
+        "Give observable behaviors stable R-001 style IDs and concrete examples. "
         "Distinguish requested behavior from observations, assumptions and open questions."
     ),
     "SOFTWARE_DESIGN.md": (

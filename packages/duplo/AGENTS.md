@@ -13,6 +13,10 @@ detects new files and appends tasks for anything missing.
 
 ### duplo/ (package)
 
+- `desktop_review.py` previews formal review inputs, stages design, plan and
+  revision candidates in a private directory and applies a confirmed diff under
+  both owners. It shares `design_command.prepare_inputs` with the CLI.
+
 Crash handlers are installed by the CLI main entry only. Library imports leave host handlers alone.
 
 - `review_policy.py` owns versioned receipt fingerprints and the pure design renderer.
