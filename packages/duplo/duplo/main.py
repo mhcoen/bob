@@ -187,7 +187,6 @@ def _mcloop_setup_crash_handlers():
     _mcloop_logging.getLogger().addHandler(handler)
 
 
-_mcloop_setup_crash_handlers()
 # mcloop:wrap:end
 
 """Duplo CLI entry point.
@@ -224,6 +223,7 @@ _PROJECT_FILES = {
 
 
 def main() -> None:
+    _mcloop_setup_crash_handlers()
     from orchestra.billing import BillingError, cli_billing
 
     try:

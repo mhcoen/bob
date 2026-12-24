@@ -21,7 +21,9 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = 1
+from . import worker_identity
+
+VERSION = 2
 ACTIVE = ("starting", "running", "waiting")
 MODES = ("one", "stage", "all", "verify", "adopt")
 CLIENTS = ("claude", "codex")
@@ -75,6 +77,14 @@ def status(folder: Path) -> dict:
                     detail="Worker exited unexpectedly. Inspect recovery before restarting.",
                 )
         data["interrupting"] = (folder / ("interrupt-" + data["id"])).is_file()
+    if data.get("state") == "lost" and not data.get("ready") and data.get("version") == VERSION:
+        failure = folder / ("startup-" + data["id"])
+        detail = (
+            failure.read_text()[:240]
+            if failure.is_file()
+            else "Worker did not start. Check the Python environment."
+        )
+        data.update(state="failed", detail=detail)
     if data.get("delivery") and data["state"] not in ACTIVE:
         data = dict(data, state="publication")
     elif data["state"] == "lost" and data.get("interrupting"):
@@ -252,7 +262,9 @@ def fingerprint(root: Path, prior: str) -> dict:
             target = {}
         else:
             outgoing = git(root, "log", "--format=%H %s", tip + ".." + head).splitlines()
+    build = worker_identity.expected()
     identity = [
+        build["digest"],
         target,
         git(root, "ls-files", "--stage", "-z") if not create else "",
         str(root),
@@ -311,6 +323,7 @@ def fingerprint(root: Path, prior: str) -> dict:
         upstream=upstream,
         remotes=remote.splitlines(),
         dirty=status_text[:6000],
+        build=build,
         token=checksum.hexdigest(),
         path=str(root),
     )
@@ -443,6 +456,7 @@ def start(
         now = time.time()
         run = dict(
             version=VERSION,
+            build=preview["build"],
             id=uuid4().hex,
             previous=packet["previous"],
             token=preview["token"],
@@ -485,8 +499,8 @@ def start(
                 [
                     str(python),
                     "-IBu",
-                    "-m",
-                    "mcloop.desktop",
+                    "-c",
+                    worker_identity.BOOTSTRAP,
                     str(folder),
                     run["id"],
                     str(lease.fileno()),
@@ -670,6 +684,8 @@ def worker():
         raise ValueError("Wrong McLoop worker identity.")
     fd = int(sys.argv[3])
     os.set_inheritable(fd, False)
+    run["identity"] = worker_identity.verify(run["build"], "run")
+    run["ready"] = True
     session = Session(folder, run)
     sys.stdout = sys.stderr = session
     session.publish(state="running")
@@ -739,7 +755,7 @@ def reconcile(root, python, packet, *, folder=None):
             ],
             cwd=root,
             env=environment(),
-            input=json.dumps(packet),
+            input=json.dumps(dict(packet, build=worker_identity.expected())),
             text=True,
             capture_output=True,
             timeout=25,
@@ -760,6 +776,7 @@ def recovery_worker(folder=None):
     from mcloop import completion
 
     packet = json.load(sys.stdin)
+    worker_identity.verify(packet.pop("build"), "recover")
     root = Path.cwd()
     if folder is None:
         return reconcile_records(root, packet)
@@ -771,7 +788,11 @@ def recovery_worker(folder=None):
             raise ValueError("A worker still owns this delivery.") from exc
         with completion.project_owner(root):
             run = load(folder / "state")
-            if run.get("root") != str(root) or not run.get("install") or run["version"] != VERSION:
+            if (
+                run.get("root") != str(root)
+                or not run.get("install")
+                or run["version"] not in (1, VERSION)
+            ):
                 raise ValueError("Refresh the interrupted delivery before continuing.")
             return reconcile_records(root, packet, folder, run)
 

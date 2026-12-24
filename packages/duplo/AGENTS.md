@@ -13,6 +13,8 @@ detects new files and appends tasks for anything missing.
 
 ### duplo/ (package)
 
+Crash handlers are installed by the CLI main entry only. Library imports leave host handlers alone.
+
 - `review_policy.py` owns versioned receipt fingerprints and the pure design renderer.
 - `review_status.py` verifies published evidence and progress offline using directory descriptors.
 
