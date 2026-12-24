@@ -541,7 +541,7 @@ def start(
     if (
         not retry_push
         and mode != "verify"
-        and preview["documents"]
+        and any(name != "PLAN.md" or not tick for name in preview["documents"])
         and packet.get("includeDocuments") is not True
     ):
         raise ValueError("Review the changed project documents before including them.")
@@ -552,7 +552,14 @@ def start(
             raise ValueError("Approve local revalidation against the verified checklist first.")
         if not task or task["id"] != packet.get("task") or task["root"] != str(root):
             raise ValueError("Refresh the stopped task before verifying a fix.")
-        if not tick:
+        if tick:
+            # Manual work has no editor. The subscription review path selects
+            # the other provider relative to the configured editor slot.
+            reviewer = packet.get("tickReviewer")
+            if reviewer not in CLIENTS:
+                raise ValueError("Choose a subscription reviewer for this task.")
+            client = "claude" if reviewer == "codex" else "codex"
+        else:
             client = task["client"]
         selected = packet.get("selected")
         if (
@@ -623,6 +630,7 @@ def start(
             mode=mode,
             client=client,
             selected=selected,
+            tickReviewer=reviewer if tick else None,
             task=task["id"] if mode == "adopt" else "",
             retry=packet.get("retry") is True,
             audit=packet.get("audit") is True,
@@ -786,7 +794,7 @@ def execute(session):
             if not code:
                 session.publish(snapshot=fingerprint(root, "")["token"])
             return ("verified" if code == 0 else "failed"), detail
-        model = subscription_model(config, cli)
+        model = subscription_model(config, r.get("tickReviewer") or cli)
         session.publish(model=model or "Client default")
         from mcloop.managed import Candidate
 
