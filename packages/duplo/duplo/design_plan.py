@@ -135,15 +135,16 @@ def generate_design_plan(root, inputs, record, spec, session):
         if criterion["id"] in required:
             raise SoftwareDesignError("Plan criterion duplicates a built-in check.")
         required[criterion["id"]] = criterion.get("required", True)
-    from .review_policy import plan_binding, plan_policy, plan_procedure
+    from .review_policy import plan_binding, plan_policy, plan_procedure, REVIEW_ROUTE
     from .software_design import _read_state
 
     policy = plan_policy("generation", criteria, session=session)
     if receipt is not None:
-        if (
-            not plan_binding(receipt, record, _read_state(root)["attempts"])
-            or type(receipt.get("accepted")) is not bool
-            or plan_procedure(receipt, criteria) not in ("generation", "legacy generation")
+        if not plan_binding(receipt, record, _read_state(root)["attempts"]):
+            raise SoftwareDesignError("Plan receipt belongs to different inputs. " + REVIEW_ROUTE)
+        if type(receipt.get("accepted")) is not bool or plan_procedure(receipt, criteria) not in (
+            "generation",
+            "legacy generation",
         ):
             raise SoftwareDesignError("Plan receipt belongs to different inputs or review policy.")
         if not isinstance(receipt.get("candidate"), str):

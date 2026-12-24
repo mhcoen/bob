@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+REVIEW_INPUTS = "Review plan against current inputs"
+REVIEW_ROUTE = "In Bob, open Duplo → Formal review → " + REVIEW_INPUTS + "."
 DESIGN_VERSION = 1
 PLAN_VERSION = 1
 DESIGN_V1 = "69be2020ae1dee879d4a9d6572310a5239baf72083f047b1bae74375ab9a3b21"

@@ -23,6 +23,9 @@ Crash handlers are installed by the CLI main entry only. Library imports leave h
 
 - Plan receipt format 2 binds the accepted design input digest during generation, adoption, revision, staged apply and inspection. Format 1 needs unambiguous history. CLI design refresh requires explicit consent to drop snapshots. Tests in test_site_contracts.py cover this and traversal order.
 - `review_policy.py` owns versioned receipt fingerprints and the pure design renderer. Design v2 and plan v3 bind reviewer and correction. Bump DESIGN_RULES, PROCEDURES or REVISION_ROUTES for changes to prompts, criteria, adjudication, validation or acceptance. Preserve frozen legacy readers. legacy_plan_v1.txt is immutable fingerprint input, never executed.
+- Changed input bindings direct both CLI plan commands and the desktop status
+  to the same whole-plan review action. Legacy transitions and exact byte
+  boundaries are covered by test_site_contracts.py.
 - `review_status.py` verifies published evidence and progress offline using directory descriptors and a bounded cache of verified transition digests and unrelated record identities. Distinguishes current local design bindings from unavailable evidence. Exposes the last proven checklist to local revalidation.
 
 - `plan_revision.py`: Implements `duplo revise-plan` from a stopped project.

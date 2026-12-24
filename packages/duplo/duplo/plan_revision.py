@@ -170,6 +170,10 @@ def generate_revision(
                 or read(fd, ".duplo/reviewed-plan") is not None
                 or state_before.get("boundWithoutEvidence")
             ) and state_before["state"] != "current":
+                if state_before.get("planInputsChanged"):
+                    from .review_policy import REVIEW_ROUTE
+
+                    raise SoftwareDesignError("Plan inputs changed. " + REVIEW_ROUTE)
                 raise SoftwareDesignError("Restore or review the existing plan before revision.")
         finally:
             os.close(fd)

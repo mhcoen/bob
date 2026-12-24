@@ -364,10 +364,18 @@ def inspect(fd, root, *, verified=None):
                 ["plan"],
             )
         plan = json.loads(receipt)
-        from .review_policy import plan_binding
+        from .review_policy import plan_binding, REVIEW_INPUTS, REVIEW_ROUTE
 
         if not plan_binding(plan, record, state["attempts"]):
-            return stale("Design or its reviewed inputs")
+            return dict(
+                show(
+                    "stale",
+                    REVIEW_INPUTS,
+                    "Design or its reviewed inputs changed. " + REVIEW_ROUTE,
+                    ["review"],
+                ),
+                planInputsChanged=True,
+            )
         criteria = criteria_for(fd)
         procedure = plan_procedure(plan, criteria)
         if not procedure:
