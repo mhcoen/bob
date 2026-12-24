@@ -153,29 +153,18 @@ Crash handlers are installed by the CLI main entry only. Library imports leave h
   PDFs, empty/very-short text files as irrelevant. Tracks non-text
   files that contributed URLs as `url_source` relevance entries.
 
-- `fetcher.py`: HTTP fetching and HTML text extraction. `fetch_text()`
-  fetches a single URL. `extract_text()` strips noise tags (script,
-  style, nav, footer). `extract_links()` finds same-domain links.
-  `score_link()` prioritizes docs/features over blog/pricing/legal.
-  `is_docs_link()` detects documentation links by examining URL path
-  and anchor text for docs-related words (not hardcoded platforms).
-  `_PLATFORM_DOMAINS` set and `_is_platform_domain()` function
-  prevent the crawler from following cross-domain links into hosting
-  platform marketing pages (GitHub features, GitLab pricing, etc.)
-  which would contaminate the feature list with platform features.
-  Product documentation hosted on platforms (e.g.
-  ``github.com/org/repo/wiki``) is allowed through — the function
-  checks the URL path, not just the domain.
-  `detect_docs_links()` extracts documentation links from HTML.
-  `PageRecord` dataclass (url, fetched_at, content_hash) records
-  each successfully fetched page.
-  `fetch_site()` does BFS crawl with priority ordering, separate page
-  caps for seed domain (`max_pages=10`) and documentation domains
-  (`max_docs_pages=50`), follows cross-domain documentation links
-  automatically, and once a docs domain is reached, follows
-  same-domain links within it. Returns `(text, code_examples,
-  doc_structures, page_records, raw_pages)` tuple where `raw_pages`
-  is a `dict[str, str]` mapping each URL to its raw HTML content.
+- `fetcher.py` owns shared extraction, priority scoring, incremental page order
+  and the existing five-result CLI API. The CLI follows nonnegative same-origin
+  links in priority order, newest first at ties, without a numeric page cap.
+  The pipeline records cross-origin discoveries separately.
+- `site_contract.py` validates versioned website options, destinations and excerpts
+  in both the offline app and the installed engine.
+- `site_transport.py` owns public-address checks, direct HTTP/TLS, robots rules,
+  bounded streaming, delays, redirects and transfer limits.
+- `desktop_scrape.py` runs confirmed website jobs in the installed engine. It
+  uses breadth-first traversal, block provenance, explicit limits and atomic
+  results. The separate self-test accepts no destinations. Covered by
+  test_site_contracts.py and test_desktop_scrape.py.
 
 - `claude_cli.py`: Runs text and image queries through `claude -p`.
   Uses the shared Fable 5.2 default and resolves the `fable` alias before

@@ -10,7 +10,7 @@ from pathlib import Path
 
 PROTOCOL = 2
 PACKAGES = ("bob_tools", "duplo", "orchestra", "mcloop")
-OPERATIONS = ("run", "recover", "design", "plan", "apply", "revise")
+OPERATIONS = ("run", "recover", "design", "plan", "apply", "revise", "scrape", "scrape-selftest")
 
 
 def source(base):

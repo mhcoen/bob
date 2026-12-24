@@ -248,6 +248,21 @@ def _same_origin(url_a: str, url_b: str) -> bool:
     )
 
 
+def page_stream(queue, *, breadth_first=False):
+    """Consume a live frontier. The CLI keeps stable score-sort and last-pop order."""
+    while queue:
+        if breadth_first:
+            index = min(range(len(queue)), key=lambda i: (queue[i][2], -queue[i][0], i))
+            yield queue.pop(index)
+        else:
+            queue.sort(key=lambda item: item[0])
+            yield queue.pop()
+
+
+def page_artifacts(html, url):
+    return extract_text(html), extract_code_examples(html, url), extract_doc_structures(html, url)
+
+
 def fetch_site(
     url: str,
     *,
@@ -333,13 +348,11 @@ def fetch_site(
             fetched_at=datetime.now(tz=timezone.utc).isoformat(),
             content_hash=hashlib.sha256(html.encode()).hexdigest(),
         )
-        text = extract_text(html)
+        text, examples, structures = page_artifacts(html, url)
         text_out = f"=== {canon} ===\n{text}" if text else ""
-        examples = extract_code_examples(html, url)
-        structures = extract_doc_structures(html, url)
         return text_out, examples, structures, [record], {canon: html}
 
-    # --- deep: same-origin BFS crawl ---
+    # --- deep: same-origin priority crawl ---
     visited: set[str] = set()
     queued: set[str] = set()
     results: list[str] = []
@@ -349,13 +362,10 @@ def fetch_site(
     raw_pages: dict[str, str] = {}
 
     seed_norm = canonicalize_url(url)
-    queue: list[tuple[int, str]] = [(2, url)]  # seed at highest priority
+    queue: list[tuple[int, str, int]] = [(2, url, 0)]  # seed at highest priority
     queued.add(seed_norm)
 
-    while queue:
-        queue.sort(key=lambda x: x[0])
-        _, current_url = queue.pop()
-
+    for _, current_url, level in page_stream(queue):
         norm = canonicalize_url(current_url)
         if norm in visited:
             continue
@@ -406,14 +416,12 @@ def fetch_site(
         all_records.append(record)
         raw_pages[final_norm] = html
 
-        text = extract_text(html)
+        text, page_examples, page_structures = page_artifacts(html, current_url)
         if text:
             results.append(f"=== {current_url} ===\n{text}")
 
-        page_examples = extract_code_examples(html, current_url)
         all_examples.extend(page_examples)
 
-        page_structures = extract_doc_structures(html, current_url)
         all_structures.merge(page_structures)
 
         for link_url, anchor in extract_links(html, current_url):
@@ -432,7 +440,7 @@ def fetch_site(
                 continue
             link_score = score_link(link_url, anchor)
             if link_score >= 0:
-                queue.append((link_score, link_url))
+                queue.append((link_score, link_url, level + 1))
                 queued.add(link_norm)
 
     return "\n\n".join(results), all_examples, all_structures, all_records, raw_pages
