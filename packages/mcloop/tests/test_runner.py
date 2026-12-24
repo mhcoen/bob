@@ -2025,9 +2025,11 @@ def test_warn_unknown_model_known_codex_production_models(capsys):
     """Configured Codex models must not produce an unknown-model warning."""
     from mcloop.runner import _KNOWN_MODELS, warn_unknown_model
 
+    assert "gpt-6.2-astra" in _KNOWN_MODELS["codex"]
     assert "gpt-6-astra" in _KNOWN_MODELS["codex"]
     assert "gpt-5.6-sol" in _KNOWN_MODELS["codex"]
     assert "gpt-5.5" in _KNOWN_MODELS["codex"]
+    warn_unknown_model("codex", "gpt-6.2-astra")
     warn_unknown_model("codex", "gpt-6-astra")
     warn_unknown_model("codex", "gpt-5.6-sol")
     warn_unknown_model("codex", "gpt-5.5")
@@ -2046,7 +2048,7 @@ def test_warn_unknown_model_known_current_claude_models(capsys):
         "claude-sonnet-5",
         "claude-fable-5",
         "claude-haiku-4-5",
-        "kimi-k3",
+        "kimi-k3.1-pro",
     )
     for model in current:
         assert model in _KNOWN_MODELS["claude"], model
@@ -2133,7 +2135,7 @@ def test_default_chain_checks_default_model(tmp_path):
         patch("mcloop.main.warn_unknown_model") as mock_warn,
     ):
         run_loop(plan, model=None)
-    mock_warn.assert_called_once_with("claude", "claude-fable-5-1[1m]")
+    mock_warn.assert_called_once_with("claude", "claude-fable-5-2[1m]")
 
 
 # --- PID file writing ---
@@ -2292,9 +2294,9 @@ def test_both_edit_backends_allow_required_project_dependencies():
 @pytest.mark.parametrize(
     ("selected", "expected"),
     [
-        (None, "claude-fable-5-1[1m]"),
-        ("fable", "claude-fable-5-1[1m]"),
-        ("fable[1m]", "claude-fable-5-1[1m]"),
+        (None, "claude-fable-5-2[1m]"),
+        ("fable", "claude-fable-5-2[1m]"),
+        ("fable[1m]", "claude-fable-5-2[1m]"),
         ("sonnet", "sonnet"),
         ("opus", "opus"),
         ("z-ai/glm-5.3-flash", "z-ai/glm-5.3-flash"),
@@ -2309,4 +2311,4 @@ def test_legacy_claude_chain_uses_fable_default():
     from mcloop.main import _legacy_chain
 
     chain = _legacy_chain(cli="claude", model=None, fallback_model="sonnet")
-    assert [entry.model for entry in chain] == ["claude-fable-5-1[1m]", "sonnet"]
+    assert [entry.model for entry in chain] == ["claude-fable-5-2[1m]", "sonnet"]

@@ -170,7 +170,7 @@ detects new files and appends tasks for anything missing.
   is a `dict[str, str]` mapping each URL to its raw HTML content.
 
 - `claude_cli.py`: Runs text and image queries through `claude -p`.
-  Uses the shared Fable 5.1 default and resolves the `fable` alias before
+  Uses the shared Fable 5.2 default and resolves the `fable` alias before
   execution and call logging. Explicit model choices remain available;
   `saver.py` selects Haiku for feature deduplication. `ClaudeCliError`
   reports failed calls.

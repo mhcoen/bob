@@ -115,9 +115,9 @@ def test_role_resolves_with_distinct_enough_bindings():
     judge = (resolved["judge_role"].adapter, resolved["judge_role"].model)
 
     # Proposer and judge use pinned Fable; the reviewer uses Codex.
-    assert proposer == ("claude_code_text", "claude-fable-5-1[1m]")
-    assert judge == ("claude_code_text", "claude-fable-5-1[1m]")
-    assert reviewer == ("codex_text", "gpt-5.6-sol")
+    assert proposer == ("claude_code_text", "claude-fable-5-2[1m]")
+    assert judge == ("claude_code_text", "claude-fable-5-2[1m]")
+    assert reviewer == ("codex_text", "gpt-6.2-astra")
 
     # The reviewer is a distinct actor from the judge (independence).
     assert reviewer != judge

@@ -533,8 +533,8 @@ def test_query_pins_fable_in_command_and_call_log(monkeypatch, kwargs):
     with patch("duplo.claude_cli.call_log.log_call") as log:
         assert query("prompt", **kwargs) == "OK"
     command = factory.last_instance.cmd
-    assert command[command.index("--model") + 1] == "claude-fable-5-1[1m]"
-    assert log.call_args.kwargs["model"] == "claude-fable-5-1[1m]"
+    assert command[command.index("--model") + 1] == "claude-fable-5-2[1m]"
+    assert log.call_args.kwargs["model"] == "claude-fable-5-2[1m]"
 
 
 @pytest.mark.parametrize("kwargs", [{}, {"model": "fable"}])
@@ -545,8 +545,8 @@ def test_image_query_pins_fable_in_command_and_call_log(kwargs):
     ):
         assert query_with_images("prompt", [Path("/fixture.png")], **kwargs) == "OK"
     command = run.call_args.args[0]
-    assert command[command.index("--model") + 1] == "claude-fable-5-1[1m]"
-    assert log.call_args.kwargs["model"] == "claude-fable-5-1[1m]"
+    assert command[command.index("--model") + 1] == "claude-fable-5-2[1m]"
+    assert log.call_args.kwargs["model"] == "claude-fable-5-2[1m]"
 
 
 def test_billing_scope_covers_text_and_images(monkeypatch, tmp_path):

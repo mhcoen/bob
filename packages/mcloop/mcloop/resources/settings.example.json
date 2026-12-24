@@ -10,13 +10,13 @@
       "comment": "Codex fallover tier for Fable 5-hour or 7-day caps. Set enabled=false for Fable-only runs or when Codex should not touch this repo.",
       "enabled": true,
       "cli": "codex",
-      "model": "gpt-5.6-sol"
+      "model": "gpt-6.2-astra"
     },
     {
       "comment": "Kimi direct-provider tier for long unattended fallover. Set enabled=false when MOONSHOT_API_KEY is unavailable or you want to avoid direct-provider routing.",
       "enabled": true,
       "cli": "claude",
-      "model": "kimi-k3",
+      "model": "kimi-k3.1-pro",
       "executor": {
         "base_url": "https://api.moonshot.ai/anthropic",
         "auth_token_env": "MOONSHOT_API_KEY",

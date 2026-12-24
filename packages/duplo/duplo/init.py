@@ -181,10 +181,10 @@ _ORCHESTRA_COUNCIL_CONFIG: dict[str, object] = {
     "roles": {
         "framer": {"adapter": "claude_code_text", "model": "haiku"},
         "proposer_code": {"adapter": "claude_code_text", "model": "fable"},
-        "proposer_codex": {"adapter": "codex_text", "model": "gpt-5.6-sol"},
+        "proposer_codex": {"adapter": "codex_text", "model": "gpt-6.2-astra"},
         "proposer_kimi": {
             "adapter": "claude_code_text_kimi",
-            "model": "kimi-k3",
+            "model": "kimi-k3.1-pro",
         },
         "proposer_deepseek": {
             "adapter": "claude_code_text_deepseek",

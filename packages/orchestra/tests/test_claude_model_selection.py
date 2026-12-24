@@ -12,9 +12,9 @@ from orchestra.spine import InvocationRequest
 @pytest.mark.parametrize(
     ("selected", "expected"),
     [
-        (None, "claude-fable-5-1[1m]"),
-        ("fable", "claude-fable-5-1[1m]"),
-        ("fable[1m]", "claude-fable-5-1[1m]"),
+        (None, "claude-fable-5-2[1m]"),
+        ("fable", "claude-fable-5-2[1m]"),
+        ("fable[1m]", "claude-fable-5-2[1m]"),
         ("sonnet", "sonnet"),
         ("opus", "opus"),
         ("claude-opus-4-7", "claude-opus-4-7"),
@@ -51,7 +51,7 @@ def test_prepared_model_matches_subprocess_selection(
 def test_fable_registry_binding_pins_version():
     binding = with_core().model_identifiers["fable"]
     assert binding.adapter == "claude_code_text"
-    assert binding.model == "claude-fable-5-1[1m]"
+    assert binding.model == "claude-fable-5-2[1m]"
 
 
 def test_provider_binding_keeps_its_own_default():

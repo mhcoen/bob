@@ -101,7 +101,7 @@ drafter, anything, binds to either by name. Set `adapter` to
 binding:
 
 ```json
-{"roles": {"proposer": {"adapter": "codex_text", "model": "gpt-5.6-sol"}}}
+{"roles": {"proposer": {"adapter": "codex_text", "model": "gpt-6.2-astra"}}}
 ```
 
 The `*_text` adapters are read-only and used for synthesis or
@@ -301,20 +301,20 @@ Create `~/.orchestra/config.json`:
   },
   "roles": {
     "responder":   { "adapter": "claude_code_text", "model": "opus", "parameters": {} },
-    "drafter":     { "adapter": "claude_code_text", "model": "kimi-k3", "parameters": {} },
+    "drafter":     { "adapter": "claude_code_text", "model": "kimi-k3.1-pro", "parameters": {} },
     "adjudicator": { "adapter": "claude_code_text", "model": "opus", "parameters": {} },
-    "proposer":    { "adapter": "claude_code_text", "model": "kimi-k3", "parameters": {} },
+    "proposer":    { "adapter": "claude_code_text", "model": "kimi-k3.1-pro", "parameters": {} },
     "critic":      { "adapter": "claude_code_text", "model": "sonnet", "parameters": {} },
     "synthesizer": { "adapter": "claude_code_text", "model": "opus", "parameters": {} },
     "framer":          { "adapter": "claude_code_text", "model": "sonnet", "parameters": {} },
-    "contrarian":      { "adapter": "claude_code_text", "model": "kimi-k3", "parameters": {} },
+    "contrarian":      { "adapter": "claude_code_text", "model": "kimi-k3.1-pro", "parameters": {} },
     "first_principles":{ "adapter": "claude_code_text", "model": "opus", "parameters": {} },
     "expansionist":    { "adapter": "claude_code_text", "model": "sonnet", "parameters": {} },
-    "outsider":        { "adapter": "claude_code_text", "model": "kimi-k3", "parameters": {} },
+    "outsider":        { "adapter": "claude_code_text", "model": "kimi-k3.1-pro", "parameters": {} },
     "executor_lens":   { "adapter": "claude_code_text", "model": "opus", "parameters": {} },
     "chairman":        { "adapter": "claude_code_text", "model": "opus", "parameters": {} },
     "panelist_1":      { "adapter": "claude_code_text", "model": "opus", "parameters": {} },
-    "panelist_2":      { "adapter": "claude_code_text", "model": "kimi-k3", "parameters": {} },
+    "panelist_2":      { "adapter": "claude_code_text", "model": "kimi-k3.1-pro", "parameters": {} },
     "panelist_3":      { "adapter": "claude_code_text", "model": "sonnet", "parameters": {} },
     "panelist_4":      { "adapter": "claude_code_text", "model": "deepseek-v4-pro", "parameters": {} },
     "panelist_5":      { "adapter": "claude_code_text", "model": "opus", "parameters": {} },
@@ -375,10 +375,10 @@ $ orchestra council should I rewrite this service in rust
 [1/7] framer (claude_code_text:opus) ... starting
 [1/7] framer (claude_code_text:opus) ... done in 2.4s
 [2-6/7] 5 framer children starting in parallel:
-   contrarian (claude_code_text:kimi-k3)
+   contrarian (claude_code_text:kimi-k3.1-pro)
    first_principles (claude_code_text:opus)
    expansionist (claude_code_text:sonnet)
-   outsider (claude_code_text:kimi-k3)
+   outsider (claude_code_text:kimi-k3.1-pro)
    executor_lens (claude_code_text:opus)
 [2-6/7] contrarian done in 4.1s
 [2-6/7] expansionist done in 4.8s
@@ -642,7 +642,7 @@ A role binding has three required keys (plus an optional fourth):
   `codex_agent`, and the direct-endpoint text variants
   `claude_code_text_kimi` and `claude_code_text_deepseek`.
 - `model` — model name passed to the adapter (`fable`, `opus`,
-  `sonnet`, `kimi-k3`, `deepseek-v4-pro`, etc.).
+  `sonnet`, `kimi-k3.1-pro`, `deepseek-v4-pro`, etc.).
 - `parameters` — adapter-specific extras, usually `{}`.
 - `tools` — edit-agent roles only. Tool restriction for the agent,
   e.g. `"default"` for the standard McLoop tool set.
@@ -681,7 +681,7 @@ per-role actors are policy.
 ```
 
 The shipped `design` binding wraps the `design_loop` workflow. Its
-judge uses Fable 5.1; its reviewer uses Codex. Workflow
+judge uses Fable 5.2; its reviewer uses Codex. Workflow
 start refuses to run when both bindings resolve to the same actor,
 so the reviewer's independence is enforced rather than left to
 configuration discipline.
@@ -706,13 +706,13 @@ The identifiers shipped today are:
 
 | Identifier    | Adapter                        | Model            |
 | ------------- | ------------------------------ | ---------------- |
-| `fable`       | `claude_code_text`             | `claude-fable-5-1[1m]` |
+| `fable`       | `claude_code_text`             | `claude-fable-5-2[1m]` |
 | `opus`        | `claude_code_text`             | `opus`           |
 | `sonnet`      | `claude_code_text`             | `sonnet`         |
 | `haiku`       | `claude_code_text`             | `haiku`          |
-| `kimi`        | `claude_code_text_kimi`        | `kimi-k3`      |
+| `kimi`        | `claude_code_text_kimi`        | `kimi-k3.1-pro`      |
 | `deepseek`    | `claude_code_text_deepseek`    | `deepseek-v4-pro`|
-| `codex`       | `codex_text`                   | `gpt-5.6-sol`        |
+| `codex`       | `codex_text`                   | `gpt-6.2-astra`        |
 | `gpt-5-codex` | `codex_text`                   | `gpt-5-codex`    |
 
 Long-form bindings (`{"adapter": "...", "model": "..."}`) still
@@ -720,7 +720,7 @@ work and bypass the lookup; the short form is a convenience for
 the common cases. Both forms compose with the same `parameters`,
 `tools`, and `instruction_template` keys.
 
-The bare `codex` identifier resolves to `gpt-5.6-sol`, a model that
+The bare `codex` identifier resolves to `gpt-6.2-astra`, a model that
 ChatGPT-account Codex serves. `gpt-5-codex` is rejected by
 ChatGPT-account Codex with a 400, so it is never the value behind
 the bare identifier. Accounts whose Codex access does permit it can
@@ -812,5 +812,5 @@ mhcoen@gmail.com | mhcoen@alum.mit.edu
 [@mhcoen](https://github.com/mhcoen)
 
 Native Claude calls without a model, or with `fable` or `fable[1m]`,
-use `claude-fable-5-1[1m]`. Explicit Opus, Sonnet and provider model
+use `claude-fable-5-2[1m]`. Explicit Opus, Sonnet and provider model
 selections remain in effect. Saved role settings override defaults.

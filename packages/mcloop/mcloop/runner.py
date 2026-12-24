@@ -98,6 +98,7 @@ _KNOWN_MODELS = {
         {
             "fable",
             "fable[1m]",
+            "claude-fable-5-2",
             "claude-fable-5-1",
             FABLE_MODEL,
             "claude-fable-5",
@@ -118,6 +119,8 @@ _KNOWN_MODELS = {
             "claude-haiku-4-5-20251001",
             "deepseek-v4-pro",
             "deepseek-v4-flash",
+            "kimi-k3.1-pro",
+            "kimi-k3.1-pro-highspeed",
             "kimi-k3",
             "kimi-k2.7-code",
             "kimi-k2.7-code-highspeed",
@@ -129,6 +132,7 @@ _KNOWN_MODELS = {
     ),
     "codex": frozenset(
         {
+            "gpt-6.2-astra",
             "gpt-6-astra",
             "gpt-5.6-sol",
             "gpt-5.5",

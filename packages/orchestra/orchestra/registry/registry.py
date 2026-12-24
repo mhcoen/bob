@@ -95,7 +95,7 @@ BUILTIN_MODEL_IDENTIFIERS: dict[str, ModelIdentifier] = {
     "kimi": ModelIdentifier(
         name="kimi",
         adapter="claude_code_text_kimi",
-        model="kimi-k3",
+        model="kimi-k3.1-pro",
     ),
     "deepseek": ModelIdentifier(
         name="deepseek",
@@ -107,7 +107,7 @@ BUILTIN_MODEL_IDENTIFIERS: dict[str, ModelIdentifier] = {
     # gpt-5-codex is rejected with a 400 by ChatGPT-account Codex, so
     # it is opt-in via its own identifier below and must never be the
     # value behind the bare "codex" identifier.
-    "codex": ModelIdentifier(name="codex", adapter="codex_text", model="gpt-5.6-sol"),
+    "codex": ModelIdentifier(name="codex", adapter="codex_text", model="gpt-6.2-astra"),
     "gpt-5-codex": ModelIdentifier(
         name="gpt-5-codex",
         adapter="codex_text",

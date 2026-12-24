@@ -1130,7 +1130,7 @@ def test_editor_configuration_changes_preserve_frozen_review_and_resume(
     )
     config.write_text(
         json.dumps(
-            {"chain": [{"model": "claude-fable-5-1[1m]"}], "timeout": 7200, "task_review": review},
+            {"chain": [{"model": "claude-fable-5-2[1m]"}], "timeout": 7200, "task_review": review},
             indent=4,
         )
     )

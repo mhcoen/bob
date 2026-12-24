@@ -170,7 +170,7 @@ def query(prompt: str, *, system: str = "", model: str = FABLE_MODEL, call_site:
     Args:
         prompt: The user prompt to send.
         system: Optional system prompt.
-        model: Model alias or full name (default Fable 5.1).
+        model: Model alias or full name (default Fable 5.2).
         call_site: Label identifying the phase/feature/step that invoked
             this call; recorded in the ``call_log`` record.
 
@@ -294,7 +294,7 @@ def query_with_images(
         prompt: The analysis instructions.
         image_paths: Paths to image files for Claude to read.
         system: Optional system prompt.
-        model: Model alias or full name (default Fable 5.1).
+        model: Model alias or full name (default Fable 5.2).
         call_site: Label identifying the phase/feature/step that invoked
             this call; recorded in the ``call_log`` record.
 

@@ -294,7 +294,7 @@ def test_preflight_timeout_with_bytes_stdout_raises_preflight_error(
 @pytest.mark.parametrize("model", [None, "fable"])
 def test_claude_preflight_uses_same_pinned_model_as_execution(tmp_path, monkeypatch, model):
     def run(command, **kwargs):
-        assert command[command.index("--model") + 1] == "claude-fable-5-1[1m]"
+        assert command[command.index("--model") + 1] == "claude-fable-5-2[1m]"
         return subprocess.CompletedProcess(
             command,
             0,

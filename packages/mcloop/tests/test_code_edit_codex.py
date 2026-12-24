@@ -59,9 +59,9 @@ def test_chain_selection_runs_configured_workflow(
     result = run_task("Create a file", cli, tmp_path, tmp_path / "logs", model=model)
     assert result.success, result.output
     assert [(c[0], c[c.index("--model") + 1]) for c in calls] == [
-        ("claude", "claude-fable-5-1[1m]"),
+        ("claude", "claude-fable-5-2[1m]"),
         ("claude", "sonnet"),
-        (cli, "claude-fable-5-1[1m]" if model == "fable" else model),
+        (cli, "claude-fable-5-2[1m]" if model == "fable" else model),
     ]
     assert preflight.call_args.kwargs["cli"] == cli
     assert preflight.call_args.kwargs["model"] == model

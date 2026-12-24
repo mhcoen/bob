@@ -1,6 +1,6 @@
 """Native Claude defaults shared by Bob's subprocess callers."""
 
-FABLE_MODEL = "claude-fable-5-1[1m]"
+FABLE_MODEL = "claude-fable-5-2[1m]"
 
 
 def resolve_claude_model(model: str | None) -> str:
