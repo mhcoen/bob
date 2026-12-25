@@ -292,6 +292,28 @@ def test_diagnostics_are_sampled_and_rejected_addresses_are_private():
     assert "redacted-value" not in repr(result["issues"])
 
 
+def test_unsupported_addresses_share_one_example_per_crawl():
+    outside = "https://other.invalid/docs"
+    anonymous = dict(url="", reason="Unsupported address")
+    named = dict(url=outside, reason="Separate site")
+    result, _ = exercise({"/": ["tel:123"] * 100 + [outside]})
+    assert result["progress"]["skipped"] == 101
+    assert result["issues"] == [anonymous, named]
+
+    # Reset on a new crawl, but retain the sample across pages within it.
+    result, _ = exercise(
+        {"/": ["tel:123", "/next"], "/next": ["/private?token=hidden", outside, "/later"]},
+        pages=2,
+    )
+    assert result["progress"]["skipped"] == 3
+    assert result["progress"]["remaining"] == 1
+    assert result["issues"] == [
+        anonymous,
+        named,
+        dict(url=CFG["url"] + "later", reason="Not visited"),
+    ]
+
+
 @pytest.mark.parametrize("hops", [5, 6])
 def test_redirect_limit_is_independent_of_attempts(hops):
     graph = {
@@ -363,6 +385,16 @@ def test_response_limit(monkeypatch, encoding):
     assert stream(monkeypatch, encode(raw), encoding, network).body == raw
     with pytest.raises(st.Denied, match="too large"):
         stream(monkeypatch, encode(raw + b"x"), encoding, network)
+
+
+def test_gzip_expansion_stops_at_response_limit(monkeypatch):
+    network = st.Network(15, lambda: False, lambda *a: None)
+    # More than the response limit in one compressed chunk, below the job limit.
+    body = gzip.compress(b"x" * (4 * st.MIB))
+    with pytest.raises(st.Denied, match="too large"):
+        stream(monkeypatch, body, "gzip", network)
+    # Refusing after decompressing the entire chunk would still raise above.
+    assert network.decoded <= 2 * st.MIB + 1
 
 
 @pytest.mark.parametrize("compressed", [True, False])

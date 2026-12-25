@@ -141,6 +141,7 @@ def crawl(settings, stop, emit, **network_args):
     report = dict(attempts=0, usable=0, failed=0, skipped=0, bytes=0, depth=0, remaining=0)
     pages = []
     issues = []
+    sampled_anonymous = set()
     size = 0
     reason = ""
 
@@ -154,6 +155,11 @@ def crawl(settings, stop, emit, **network_args):
 
     def issue(url, detail, kind="skipped"):
         report[kind] += 1
+        # Count every rejection, but reserve only one example per anonymous reason.
+        if not url:
+            if detail in sampled_anonymous:
+                return
+            sampled_anonymous.add(detail)
         if len(issues) < 80:
             issues.append(dict(url=url[:1024], reason=detail))
 

@@ -169,7 +169,9 @@ Crash handlers are installed by the CLI main entry only. Library imports leave h
 - `desktop_scrape.py` runs confirmed website jobs in the installed engine. It
   uses breadth-first traversal, block provenance, explicit limits and atomic
   results. It checks dependency minima before reading and lists up to 80
-  sanitized examples alongside full counters. The self-test accepts no destinations. Covered by
+  sanitized examples alongside full counters. Repeated anonymous rejections
+  count individually and share one example per reason per crawl.
+  The self-test accepts no destinations. Covered by
   test_site_contracts.py and test_desktop_scrape.py.
 
 - `claude_cli.py`: Runs text and image queries through `claude -p`.
