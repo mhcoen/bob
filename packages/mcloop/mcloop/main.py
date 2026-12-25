@@ -159,6 +159,7 @@ from mcloop.review_integration import (
     _cleanup_stale_reviews,
     _collect_review_findings,
     _purge_all_reviews,
+    _resume_skipped_review,
     _spawn_reviewer,
     _terminate_reviewers,
 )
@@ -1194,7 +1195,7 @@ def _run_batch(
             commit_hashes.append(batch_hash)
         handle_sync(project_dir, batch_hash or "", task_label=first_label)
         if reviewer_config:
-            _spawn_reviewer(project_dir)
+            _spawn_reviewer(project_dir, reviewer_config)
         _maybe_auto_wrap(project_dir)
         _reinject_wrappers(project_dir)
         for child in batch_children:
@@ -1890,6 +1891,10 @@ def run_loop(
                 if task is not None:
                     tasks = plan_tasks
                     active_file = plan_path
+
+        # The task gives a resumed review time to finish within this run.
+        if task is not None and reviewer_config:
+            _resume_skipped_review(project_dir, reviewer_config)
 
         # Phase boundary: the first incomplete PLAN.md phase advanced or ended.
         if task is None and not bug_only and active_phase_name is not None:
@@ -2947,7 +2952,7 @@ def run_loop(
                             commit_hashes.append(task_hash)
                         handle_sync(project_dir, task_hash or "", task_label=label)
                         if reviewer_config:
-                            _spawn_reviewer(project_dir)
+                            _spawn_reviewer(project_dir, reviewer_config)
                         _maybe_auto_wrap(project_dir)
                         _reinject_wrappers(project_dir)
                     check_off(active_file, task)
@@ -3461,7 +3466,7 @@ def run_loop(
                         commit_hashes.append(task_hash)
                     handle_sync(project_dir, task_hash or "", task_label=label)
                     if reviewer_config:
-                        _spawn_reviewer(project_dir)
+                        _spawn_reviewer(project_dir, reviewer_config)
                     _maybe_auto_wrap(project_dir)
                     _reinject_wrappers(project_dir)
                     check_off(active_file, task)

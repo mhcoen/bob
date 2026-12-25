@@ -14,12 +14,13 @@ import sys
 import time
 from pathlib import Path
 
-from mcloop import formatting
+from mcloop import formatting, skipped_reviews
 from mcloop.errors import _insert_bugs_section
 from mcloop.git_ops import run_git_bounded
 from mcloop.session_context import SessionContext
 
 _reviewer_procs: list[subprocess.Popen] = []
+_resumed: list[subprocess.Popen] = []
 
 
 def _get_commit_hash(project_dir: Path) -> str:
@@ -28,10 +29,23 @@ def _get_commit_hash(project_dir: Path) -> str:
     return result.stdout.strip()
 
 
-def _spawn_reviewer(project_dir: Path) -> None:
-    """Spawn a background reviewer process for the latest commit."""
+def _spawn_reviewer(project_dir: Path, config: dict | None = None) -> None:
+    """Spawn a background reviewer process for the latest commit.
+
+    If a provider switch holds the reviewer, record the review for later instead.
+    """
     commit_hash = _get_commit_hash(project_dir)
     if not commit_hash:
+        return
+    if config and (reason := skipped_reviews.hold_reason(config)):
+        skipped_reviews.record(project_dir, commit_hash, reason)
+        print(
+            formatting.system_msg(
+                f"Reviewer: {commit_hash[:8]} skipped. {reason}"
+                " It runs once, during McLoop work, after the provider returns."
+            ),
+            flush=True,
+        )
         return
     print(
         formatting.system_msg(f"Reviewer: analyzing {commit_hash[:8]}..."),
@@ -46,8 +60,32 @@ def _spawn_reviewer(project_dir: Path) -> None:
     _reviewer_procs.append(proc)
 
 
+def _resume_skipped_review(project_dir: Path, config: dict) -> None:
+    """Start the oldest skipped review once its provider is available.
+
+    One at a time, so a long absence does not end in a burst of requests.
+    """
+    if _resumed and _resumed[0].poll() is None:
+        return
+    waiting = [r for r in skipped_reviews.listing(project_dir) if r["state"] == "waiting"]
+    if not waiting or skipped_reviews.hold_reason(config):
+        return
+    commit = waiting[0]["commit"]
+    print(formatting.system_msg(f"Reviewer: running skipped review {commit[:8]}..."), flush=True)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "mcloop.reviewer", commit, str(project_dir), "--resume"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    _resumed[:] = [proc]
+    _reviewer_procs.append(proc)
+
+
 def _cleanup_stale_reviews(project_dir: Path) -> None:
     """Remove .mcloop/reviews/*.json files older than 24 hours."""
+    # A skipped review waits as long as its provider does. An interrupted one is only a notice.
+    skipped_reviews.clear(project_dir, "started", time.time() - 86400)
     reviews_dir = project_dir / ".mcloop" / "reviews"
     if not reviews_dir.exists():
         return
@@ -67,6 +105,7 @@ def _purge_all_reviews(project_dir: Path) -> None:
     Called at startup when the reviewer is disabled to prevent stale
     findings from previous runs from being collected.
     """
+    skipped_reviews.clear(project_dir)
     reviews_dir = project_dir / ".mcloop" / "reviews"
     if not reviews_dir.exists():
         return

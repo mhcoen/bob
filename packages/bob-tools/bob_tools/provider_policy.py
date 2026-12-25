@@ -12,6 +12,7 @@ model family such as "Fable" and covers each of its versions.
 
 If the file has "watch": true, the engine runs the JSON command in BOB_PROVIDER_USAGE
 before a request, at most every five minutes. The application may then update the file.
+The request waits only a few seconds for it, and a stop request ends that wait.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ from urllib.parse import urlsplit
 VARIABLE = "BOB_PROVIDER_POLICY"
 USAGE = "BOB_PROVIDER_USAGE"
 USAGE_EVERY = 300.0
+USAGE_WAIT = 5.0  # A late reading still applies to the next request.
+USAGE_LIMIT = 120.0
 CLIENTS = {"claude": "anthropic", "codex": "openai"}
 HOSTS = {
     "api.openai.com": "openai",
@@ -48,6 +51,8 @@ UNREADABLE = "Cannot read the provider settings."
 ALIASES = ("fable", "opus", "sonnet", "haiku")
 # A supervised process can wait for a decision here instead of failing the run.
 pause: Callable[[str, Callable[[], str]], None] | None = None
+# It raises when the person has asked this process to stop.
+stopping: Callable[[], None] | None = None
 
 
 class ProviderPaused(ValueError):
@@ -100,27 +105,44 @@ def in_family(family: str, requested: str) -> bool:
 
 
 _asked: list[float] = []
+_reading: list[subprocess.Popen] = []
 
 
-def update_usage() -> None:
-    """Let the application refresh a usage reading that one of its rules needs."""
+def update_usage(wait: float = 0) -> None:
+    """Let the application refresh a usage reading that one of its rules needs.
+
+    It runs apart from this process. Only this short wait depends on it.
+    """
     command = os.environ.get(USAGE)
-    if not command or not policy().get("watch"):
-        return
-    if _asked and time.monotonic() - _asked[0] < USAGE_EVERY:
-        return
-    _asked[:] = [time.monotonic()]
     try:
-        subprocess.run(
-            json.loads(command),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=120,
-            check=False,
-        )
+        if not command or not policy().get("watch"):
+            return
+    except ProviderPaused:
+        return  # The caller's own check reports an unreadable file.
+    now = time.monotonic()
+    if _reading and _reading[0].poll() is None:
+        if now - _asked[0] > USAGE_LIMIT:
+            _reading[0].kill()
+        return
+    if _asked and now - _asked[0] < USAGE_EVERY:
+        return
+    _asked[:] = [now]
+    try:
+        _reading[:] = [
+            subprocess.Popen(
+                json.loads(command),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        ]
     except (OSError, ValueError, TypeError, IndexError, subprocess.SubprocessError):
-        pass  # Without a new reading, the current rules still apply.
+        return  # Without a new reading, the current rules still apply.
+    while _reading[0].poll() is None and time.monotonic() - now < wait:
+        if stopping:
+            stopping()
+        time.sleep(0.05)
 
 
 def restriction(provider: str, model: str | None = "", now: float | None = None) -> str:
@@ -152,14 +174,18 @@ def check(provider: str, model: str | None = "") -> None:
     """Hold before dispatch. model=None defers model rules to the caller's own check."""
 
     # A damaged or missing file holds a supervised run too, instead of ending it.
-    def current() -> str:
+    def current(wait: float = 0) -> str:
+        update_usage(wait)
         try:
-            update_usage()
             return restriction(provider, model)
         except ProviderPaused:
             return UNREADABLE
 
-    while reason := current():
+    # Only the first look waits for a reading. A held run must see its stop request.
+    # The rules are read after that wait, so a switch made meanwhile applies.
+    wait = USAGE_WAIT
+    while reason := current(wait):
+        wait = 0
         if pause is None:
             raise ProviderPaused(reason + " No model request sent.")
         pause(reason, current)

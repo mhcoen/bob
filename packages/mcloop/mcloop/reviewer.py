@@ -468,8 +468,15 @@ def _collect_changed_functions(
     return result or None
 
 
-def run_review_cli(commit_hash: str, project_dir: str) -> None:
-    """CLI entry point: review a commit and write results to disk."""
+def run_review_cli(commit_hash: str, project_dir: str, *, resume: bool = False) -> None:
+    """CLI entry point: review a commit and write results to disk.
+
+    A review held by a provider switch sends nothing and is recorded. With *resume*,
+    run one recorded review, at most once.
+    """
+    from bob_tools import provider_policy
+
+    from mcloop import skipped_reviews
     from mcloop.config import load_reviewer_config
 
     proj = Path(project_dir)
@@ -489,11 +496,15 @@ def run_review_cli(commit_hash: str, project_dir: str) -> None:
     )
     if result.returncode != 0:
         print(f"git diff failed: {result.stderr.strip()}", file=sys.stderr)
+        if resume and skipped_reviews.claim(proj, commit_hash):
+            skipped_reviews.finish(proj, commit_hash)  # The commit no longer exists.
         return
 
     diff_text = result.stdout
     if not diff_text.strip():
         print("Empty diff, nothing to review.", file=sys.stderr)
+        if resume and skipped_reviews.claim(proj, commit_hash):
+            skipped_reviews.finish(proj, commit_hash)
         return
 
     # Collect changed functions from each modified file for context
@@ -519,8 +530,28 @@ def run_review_cli(commit_hash: str, project_dir: str) -> None:
 
     import time as _time
 
+    if resume and not skipped_reviews.claim(proj, commit_hash):
+        return  # Another process has it, or it already ran.
+    held: list[str] = []
+
+    def hold(reason: str, _restricted: Any) -> None:
+        # Every request passes this check first, so a held review has sent nothing.
+        held.append(reason)
+        raise provider_policy.ProviderPaused(reason)
+
     _start = _time.monotonic()
-    findings = run_review(request, config)
+    earlier, provider_policy.pause = provider_policy.pause, hold
+    try:
+        findings = run_review(request, config)
+    except Exception:
+        if not held:
+            raise
+    finally:
+        provider_policy.pause = earlier
+    if held:
+        skipped_reviews.record(proj, commit_hash, held[0])
+        skipped_reviews.finish(proj, commit_hash)
+        return
     _elapsed = _time.monotonic() - _start
 
     # Write results with elapsed time
@@ -533,15 +564,16 @@ def run_review_cli(commit_hash: str, project_dir: str) -> None:
         "commit": commit_hash,
     }
     out_path.write_text(json.dumps(result_data, indent=2) + "\n")
+    skipped_reviews.finish(proj, commit_hash)
 
     print(f"Review complete: {len(findings)} finding(s) [{_elapsed:.0f}s] -> {out_path}")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["--resume"]):
         print(
-            "Usage: python -m mcloop.reviewer <commit_hash> <project_dir>",
+            "Usage: python -m mcloop.reviewer <commit_hash> <project_dir> [--resume]",
             file=sys.stderr,
         )
         sys.exit(1)
-    run_review_cli(sys.argv[1], sys.argv[2])
+    run_review_cli(sys.argv[1], sys.argv[2], resume=len(sys.argv) == 4)

@@ -848,17 +848,22 @@ def command(request):
 
 def hold(job, reason, restricted):
     """Wait between calls. The review continues once, when the provider returns."""
-    from bob_tools.provider_policy import ProviderPaused
-
     note = job / "held.json"
     atomic_write_json(note, dict(reason=reason, since=time.time()))
     try:
         while restricted():
-            if (job / "stop").exists():
-                raise ProviderPaused("Review stopped. No further calls were started.")
+            stop_requested(job)
             time.sleep(0.5)
     finally:
         note.unlink(missing_ok=True)
+
+
+def stop_requested(job):
+    """End a short wait before a call at once when the person stops the review."""
+    from bob_tools.provider_policy import ProviderPaused
+
+    if (job / "stop").exists():
+        raise ProviderPaused("Review stopped. No further calls were started.")
 
 
 def worker():
@@ -867,6 +872,7 @@ def worker():
         from bob_tools import provider_policy
 
         provider_policy.pause = partial(hold, Path(request["job"]))
+        provider_policy.stopping = partial(stop_requested, Path(request["job"]))
     try:
         with contextlib.redirect_stdout(sys.stderr):
             result = command(request)

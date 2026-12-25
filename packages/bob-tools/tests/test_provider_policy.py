@@ -1,4 +1,6 @@
 import json
+import sys
+import threading
 import time
 
 import pytest
@@ -113,32 +115,98 @@ def test_a_family_rule_covers_each_version_only(switch):
     assert "exact model" in policy.restriction("anthropic", "")
 
 
-def test_a_watched_policy_asks_for_a_reading_before_a_request(switch, monkeypatch):
-    calls = []
-
-    def run(command, **options):
-        calls.append(command)
-        switch(dict(provider="anthropic", reason="Suspended."))  # The app updates it.
-
-    monkeypatch.setattr(policy.subprocess, "run", run)
+@pytest.fixture
+def usage(switch, monkeypatch, tmp_path):
+    """Run a real command as the application's usage check."""
     monkeypatch.setattr(policy, "_asked", [])
-    monkeypatch.setenv(policy.USAGE, '["app", "usage"]')
-    policy.check("anthropic", "opus")
-    assert calls == []  # No rule needs a reading.
-    data = json.loads(switch.path.read_text())
-    switch.path.write_text(json.dumps(dict(data, watch=True)))
-    with pytest.raises(policy.ProviderPaused, match="Suspended"):
-        policy.check("anthropic", "opus")
-    switch.path.write_text(json.dumps(dict(data, watch=True)))
-    policy.check("anthropic", "opus")
-    assert calls == [["app", "usage"]]  # Not again within five minutes.
+    monkeypatch.setattr(policy, "_reading", [])
 
-
-def test_a_failed_reading_never_stops_or_frees_a_request(switch, monkeypatch):
-    monkeypatch.setattr(policy, "_asked", [])
-    for command in ("not json", '["/no/such/program"]', "[]"):
-        policy._asked.clear()
-        monkeypatch.setenv(policy.USAGE, command)
+    def use(code):
+        monkeypatch.setenv(policy.USAGE, json.dumps([sys.executable, "-c", code]))
         data = json.loads(switch.path.read_text())
         switch.path.write_text(json.dumps(dict(data, watch=True)))
+
+    yield use
+    for process in policy._reading:
+        process.kill()
+        process.wait()
+
+
+HANG = "import time; time.sleep(60)"
+
+
+def test_a_watched_policy_asks_for_a_reading_before_a_request(switch, usage, tmp_path):
+    # The application's check writes the new rule. The request already sees it.
+    rule = dict(provider="anthropic", model=None, reason="Suspended.")
+    held = json.dumps(dict(version=1, revision=2, watch=True, rules=[rule]))
+    code = (
+        f"open({str(tmp_path / 'ran')!r}, 'a').write('x');"
+        f"open({str(switch.path)!r}, 'w').write({held!r})"
+    )
+    usage(code)
+    with pytest.raises(policy.ProviderPaused, match="Suspended"):
+        policy.check("anthropic", "opus")
+    with pytest.raises(policy.ProviderPaused):
+        policy.check("anthropic", "opus")
+    assert (tmp_path / "ran").read_text() == "x"  # Not again within five minutes.
+
+
+def test_no_reading_is_taken_unless_a_rule_needs_one(switch, usage, tmp_path):
+    usage(f"open({str(tmp_path / 'ran')!r}, 'w')")
+    switch()
+    policy.check("anthropic", "opus")
+    assert not policy._reading
+
+
+def test_a_hanging_reading_never_blocks_stop(switch, usage, monkeypatch):
+    class Stopped(Exception):
+        pass
+
+    began = time.monotonic()
+
+    def stopping():
+        if time.monotonic() - began > 0.3:
+            raise Stopped
+
+    monkeypatch.setattr(policy, "stopping", stopping)
+    usage(HANG)
+    with pytest.raises(Stopped):
+        policy.check("anthropic", "opus")
+    assert time.monotonic() - began < 2
+
+
+def test_a_held_run_never_waits_for_a_reading(switch, usage, monkeypatch):
+    monkeypatch.setattr(policy, "USAGE_WAIT", 0.2)
+    looks = []
+
+    def pause(reason, restricted):
+        for _ in range(3):
+            policy._asked[:] = [-1e9]  # Another reading is due at each look.
+            began = time.monotonic()
+            restricted()
+            looks.append(time.monotonic() - began)
+        switch()
+
+    monkeypatch.setattr(policy, "pause", pause)
+    switch(dict(provider="anthropic"))
+    usage(HANG)
+    policy.check("anthropic", "opus")
+    assert len(looks) == 3 and max(looks) < 0.15
+
+
+def test_a_switch_made_during_the_wait_is_obeyed(switch, usage, monkeypatch):
+    monkeypatch.setattr(policy, "USAGE_WAIT", 1.0)
+    usage(HANG)
+    timer = threading.Timer(0.3, lambda: switch(dict(provider="anthropic")))
+    timer.start()
+    with pytest.raises(policy.ProviderPaused, match="Off"):
+        policy.check("anthropic", "opus")
+    timer.join()
+
+
+def test_a_failed_reading_never_stops_or_frees_a_request(switch, usage, monkeypatch):
+    for command in ("not json", '["/no/such/program"]', "[]"):
+        policy._asked.clear()
+        usage("")
+        monkeypatch.setenv(policy.USAGE, command)
         policy.check("anthropic", "opus")

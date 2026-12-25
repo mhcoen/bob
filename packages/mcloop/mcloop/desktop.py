@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from . import review_guard, worker_identity
+from . import review_guard, skipped_reviews, worker_identity
 
 VERSION = 2
 ACTIVE = ("starting", "running", "waiting")
@@ -107,6 +107,8 @@ def status(folder: Path) -> dict:
                 detail="Changed since verification. Check this revision again.",
             )
     data["notePending"] = note_path(folder, data).is_file()
+    if data.get("root"):
+        data["skippedReviews"] = skipped_reviews.listing(Path(data["root"]))
     return data
 
 
