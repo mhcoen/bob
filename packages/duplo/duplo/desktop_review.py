@@ -9,7 +9,9 @@ import os
 import re
 import sys
 import tempfile
+import time
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -493,6 +495,15 @@ def generate(root, job, request, invoke=None):
         if (job / "stop").exists():
             raise ValueError("Review stopped. No further calls were started.")
 
+    def ready(stage, role):
+        """Hold the next call while its provider is off, before reserving it."""
+        from bob_tools import provider_policy
+        from bob_tools.models import review_provider
+
+        stopped()
+        paid = provider and role is session.reviewer
+        provider_policy.check(provider if paid else review_provider(role), role.model)
+
     def guarded_call(work, role, prompt, timeout):
         stopped()
         from bob_tools.models import review_provider
@@ -515,7 +526,7 @@ def generate(root, job, request, invoke=None):
 
     from .revision_calls import RevisionSession
 
-    session = RevisionSession(stage, invoke=guarded_call)
+    session = RevisionSession(stage, invoke=guarded_call, ready=ready)
     if provider:
         from orchestra.config import RoleBinding
 
@@ -833,8 +844,27 @@ def command(request):
         return {"state": "ready"}
 
 
+def hold(job, reason, restricted):
+    """Wait between calls. The review continues once, when the provider returns."""
+    from bob_tools.provider_policy import ProviderPaused
+
+    note = job / "held.json"
+    atomic_write_json(note, dict(reason=reason, since=time.time()))
+    try:
+        while restricted():
+            if (job / "stop").exists():
+                raise ProviderPaused("Review stopped. No further calls were started.")
+            time.sleep(0.5)
+    finally:
+        note.unlink(missing_ok=True)
+
+
 def worker():
     request = json.load(sys.stdin)
+    if request.get("action") == "generate":
+        from bob_tools import provider_policy
+
+        provider_policy.pause = partial(hold, Path(request["job"]))
     try:
         with contextlib.redirect_stdout(sys.stderr):
             result = command(request)

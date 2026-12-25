@@ -341,3 +341,44 @@ def test_paused_reviewer_opens_no_connection(monkeypatch, tmp_path):
     with pytest.raises(ProviderPaused, match="Kimi is off"):
         direct_review("moonshot", "key", "prompt", 1)
     assert not opened
+
+
+def test_provider_off_holds_before_reserving_a_call(tmp_path, monkeypatch):
+    from functools import partial
+    from bob_tools import provider_policy
+
+    root = prepare(tmp_path, monkeypatch)
+    path = tmp_path / "policy.json"
+    monkeypatch.setenv(provider_policy.VARIABLE, str(path))
+
+    def switch(*providers):
+        rows = [dict(provider=p, model=None, reason=p + " is off.") for p in providers]
+        path.write_text(json.dumps(dict(version=1, revision=1, rules=rows)))
+
+    job = tmp_path / "design"
+    seen = []
+
+    def restore(_):
+        budget = json.loads((job / "candidate/.duplo/review-budget.json").read_text())
+        calls = budget["sessions"][-1]["calls"]
+        seen.append((json.loads((job / "held.json").read_text())["reason"], len(calls)))
+        switch()
+
+    monkeypatch.setattr(dr.time, "sleep", restore)
+    monkeypatch.setattr(provider_policy, "pause", partial(dr.hold, job))
+    switch("openai", "anthropic")
+    _, result = stage(tmp_path, root, "design")
+    assert result["state"] == "ready"
+    assert len(seen) == 1 and seen[0][1] == 0
+    assert not (job / "held.json").exists()
+
+    # Stopping while held spends nothing and leaves no uncertain call.
+    switch("openai", "anthropic")
+    (tmp_path / "again").mkdir()
+    job = tmp_path / "again/design"
+    monkeypatch.setattr(provider_policy, "pause", partial(dr.hold, job))
+    monkeypatch.setattr(dr.time, "sleep", lambda _: (job / "stop").touch())
+    with pytest.raises(ValueError, match="No further calls"):
+        stage(tmp_path / "again", root, "design")
+    budget = json.loads((job / "candidate/.duplo/review-budget.json").read_text())
+    assert budget["sessions"][-1]["calls"] == []

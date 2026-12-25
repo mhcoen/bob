@@ -54,9 +54,11 @@ def correction_prompt(prompt, outputs, available):
 class RevisionSession(ReviewSession):
     """Reserve each call, including any bounded evidence from a prior attempt."""
 
-    def __init__(self, root, *, invoke):
+    def __init__(self, root, *, invoke, ready=None):
         super().__init__(root)
         self.invoke = invoke
+        # Waits for a provider before anything is reserved, so a held call is never uncertain.
+        self.ready = ready
 
     def call(self, stage, role, instructions, context):
         if stage in ("design-review", "plan-review") and getattr(self, "reviewer", None):
@@ -84,6 +86,8 @@ class RevisionSession(ReviewSession):
             "correction_bytes": extra,
             "status": "reserved",
         }
+        if self.ready:
+            self.ready(stage, role)
         calls.append(record)
         self.save()
         print(

@@ -2013,6 +2013,21 @@ but execution continues. Both short aliases (`opus`, `sonnet`,
 `haiku`, `opusplan`) and full model strings
 (`claude-opus-4-6`, `gpt-5.4`) are accepted.
 
+### Provider switches from an application
+
+An application that starts McLoop or Duplo can set `BOB_PROVIDER_POLICY` to the path
+of a JSON file listing the providers and models that are off. The engine reads the file
+before each Claude, Codex or direct API request. See `bob_tools/provider_policy.py` for
+the format. A supervised run waits at that point and continues when the provider is
+available again. A command without supervision stops and sends nothing. The same applies
+if the file is missing or damaged.
+
+A switch does not interrupt a client session that has already started. One session can
+make several requests of its own.
+
+Commands you run in a terminal ignore an application's switches unless you set the
+variable yourself.
+
 ### Model fallover chain
 
 GLM 5.3 is available through Claude Code with `--cli claude --model z-ai/glm-5.3`

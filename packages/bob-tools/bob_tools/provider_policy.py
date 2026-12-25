@@ -36,6 +36,7 @@ PREFIXES = (
     ("deepseek", ("deepseek",)),
     ("google", ("google/", "gemini")),
 )
+UNREADABLE = "Cannot read the provider settings."
 ALIASES = ("fable", "opus", "sonnet", "haiku")
 # A supervised process can wait for a decision here instead of failing the run.
 pause: Callable[[str, Callable[[], str]], None] | None = None
@@ -56,9 +57,7 @@ def rules() -> list[dict]:
             raise ValueError("Unsupported provider policy")
         return data["rules"]
     except (OSError, ValueError, KeyError, TypeError):
-        raise ProviderPaused(
-            "Cannot read the provider settings. No model request sent."
-        ) from None
+        raise ProviderPaused(UNREADABLE + " No model request sent.") from None
 
 
 def destination(base_url: str, model: str = "") -> str:
@@ -105,10 +104,18 @@ def restriction(provider: str, model: str | None = "", now: float | None = None)
 
 def check(provider: str, model: str | None = "") -> None:
     """Hold before dispatch. model=None defers model rules to the caller's own check."""
-    while reason := restriction(provider, model):
+
+    # A damaged or missing file holds a supervised run too, instead of ending it.
+    def current() -> str:
+        try:
+            return restriction(provider, model)
+        except ProviderPaused:
+            return UNREADABLE
+
+    while reason := current():
         if pause is None:
             raise ProviderPaused(reason + " No model request sent.")
-        pause(reason, lambda: restriction(provider, model))
+        pause(reason, current)
 
 
 def command_model(cmd: list[str]) -> str:

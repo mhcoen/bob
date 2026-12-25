@@ -89,3 +89,16 @@ def test_supervised_process_waits_and_continues(switch, monkeypatch):
     monkeypatch.setattr(policy, "pause", pause)
     policy.check("openai", "gpt")
     assert held == [("Off.", "Off.")]
+
+
+def test_supervised_process_waits_for_an_unreadable_file(switch, monkeypatch):
+    switch.path.write_text("damaged")
+    held = []
+
+    def pause(reason, restricted):
+        held.append((reason, restricted()))
+        switch()
+
+    monkeypatch.setattr(policy, "pause", pause)
+    policy.check("openai", "gpt")
+    assert held == [(policy.UNREADABLE, policy.UNREADABLE)]
