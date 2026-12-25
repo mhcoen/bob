@@ -116,27 +116,44 @@ DIRECT = {
 }
 
 
-def direct_review(provider, key, prompt, timeout):
+def direct_review(provider, key, prompt, timeout, job=""):
     import http.client
 
     if not key or provider not in DIRECT:
         raise SoftwareDesignError("The selected reviewer needs its own provider key.")
     host, path, model = DIRECT[provider]
-    from bob_tools import provider_policy
+    from bob_tools import provider_policy, spending
 
     provider_policy.check(provider, model)
+    held = spending.reserve(provider, model, len(prompt.encode()), "duplo review", job)
     client = http.client.HTTPSConnection(host, timeout=timeout)
+    outcome = dict(op="uncertain")
     try:
+        try:
+            client.connect()
+        except OSError:
+            outcome = dict(op="release")
+            raise
         client.request(
             "POST",
             path,
-            json.dumps(dict(model=model, messages=[dict(role="user", content=prompt)])),
+            json.dumps(
+                dict(
+                    model=model,
+                    messages=[dict(role="user", content=prompt)],
+                    **held.get("limit", {}),
+                )
+            ),
             {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
         )
         response = client.getresponse()
         if response.status != 200:
+            outcome = dict(op="finish", provider=provider, status=response.status)
             raise SoftwareDesignError(f"{provider} review failed (HTTP {response.status}).")
         data = json.loads(response.read(2 << 20))
+        # Only the token counts leave this process.
+        usage = data.get("usage") if isinstance(data, dict) else None
+        outcome = dict(op="finish", provider=provider, status=200, body=dict(usage=usage))
         choice = data["choices"][0]
         if choice.get("finish_reason") != "stop" or not isinstance(
             choice["message"]["content"], str
@@ -145,3 +162,4 @@ def direct_review(provider, key, prompt, timeout):
         return choice["message"]["content"], provider + "/" + str(data.get("id", ""))[:100]
     finally:
         client.close()
+        spending.settle(held, **outcome)

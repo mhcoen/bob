@@ -512,7 +512,7 @@ def generate(root, job, request, invoke=None):
             if invoke:
                 return invoke(work, role, prompt, timeout)
             worker_identity.verify(request["build"], summary["kind"])
-            return direct_review(provider, key, prompt, timeout)
+            return direct_review(provider, key, prompt, timeout, job.name)
         review_provider(role)
         if role.model not in summary["roles"].values():
             raise ValueError("Model role changed. Preview again.")

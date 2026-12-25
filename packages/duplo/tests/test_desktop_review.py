@@ -382,3 +382,49 @@ def test_provider_off_holds_before_reserving_a_call(tmp_path, monkeypatch):
         stage(tmp_path / "again", root, "design")
     budget = json.loads((job / "candidate/.duplo/review-budget.json").read_text())
     assert budget["sessions"][-1]["calls"] == []
+
+
+def test_direct_review_reserves_before_sending_and_reports_usage(monkeypatch):
+    from unittest.mock import Mock
+
+    from bob_tools import spending
+
+    from duplo.revision_calls import direct_review
+
+    order = []
+    held = dict(id="a", limit=dict(max_completion_tokens=7))
+    monkeypatch.setattr(spending, "reserve", lambda *a: order.append(("reserve", a)) or held)
+    monkeypatch.setattr(spending, "settle", lambda h, **k: order.append(("settle", k)))
+    connection = Mock()
+    monkeypatch.setattr("http.client.HTTPSConnection", connection)
+    client = connection.return_value
+    client.request.side_effect = lambda *a: order.append(("send", json.loads(a[2])))
+    response = client.getresponse.return_value
+    response.status = 200
+    usage = dict(prompt_tokens=3, completion_tokens=4)
+    response.read.return_value = json.dumps(
+        dict(choices=[dict(finish_reason="length", message=dict(content="secret"))], usage=usage)
+    ).encode()
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        direct_review("moonshot", "key", "prompt", 1, "job")
+    assert [name for name, _ in order] == ["reserve", "send", "settle"]
+    assert order[0][1] == ("moonshot", "kimi-k3.1-pro", 6, "duplo review", "job")
+    assert order[1][1]["max_completion_tokens"] == 7
+    assert order[2][1]["body"] == dict(usage=usage)  # Billed even though the reply was cut off.
+    assert "secret" not in str(order[2])
+
+    for step, op in (("connect", "release"), ("getresponse", "uncertain")):
+        order.clear()
+        getattr(client, step).side_effect = TimeoutError()
+        with pytest.raises(OSError):
+            direct_review("moonshot", "key", "prompt", 1, "job")
+        assert order[-1] == ("settle", dict(op=op))
+        getattr(client, step).side_effect = None
+
+    monkeypatch.setattr(
+        spending, "reserve", Mock(side_effect=spending.SpendingRefused("Over the limit."))
+    )
+    connection.reset_mock()
+    with pytest.raises(ValueError, match="Over the limit"):
+        direct_review("moonshot", "key", "prompt", 1, "job")
+    connection.assert_not_called()
