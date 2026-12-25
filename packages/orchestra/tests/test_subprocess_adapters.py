@@ -46,6 +46,18 @@ def test_glm_session_uses_openrouter_credentials(monkeypatch):
         assert env[key] == "z-ai/glm-5.3"
 
 
+def test_session_keeps_the_chosen_account_folders(monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", "/accounts/codex/second")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/accounts/claude/second")
+    monkeypatch.setenv("UNRELATED_SETTING", "dropped")
+    monkeypatch.setattr(_subprocess, "_load_mcloop_config", lambda: {})
+    for cli in ("codex", "claude"):
+        env = _subprocess.build_session_env(cli=cli)
+        assert env["CODEX_HOME"] == "/accounts/codex/second"
+        assert env["CLAUDE_CONFIG_DIR"] == "/accounts/claude/second"
+        assert "UNRELATED_SETTING" not in env
+
+
 @pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX")
 def test_interrupt_stops_child_and_descendants(tmp_path, monkeypatch):
     import json

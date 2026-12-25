@@ -149,12 +149,20 @@ def control(folder: Path, packet: dict, current: dict) -> None:
     store(path, result)
 
 
-def environment() -> dict:
+ACCOUNT_FOLDERS = ("CODEX_HOME", "CLAUDE_CONFIG_DIR")
+
+
+def environment(accounts: dict | None = None) -> dict:
     env = {
         k: os.environ[k]
-        for k in ("HOME", "PATH", "TMPDIR", "LANG", "SSH_AUTH_SOCK")
+        for k in ("HOME", "PATH", "TMPDIR", "LANG", "SSH_AUTH_SOCK", *ACCOUNT_FOLDERS)
         if k in os.environ
     }
+    # The caller's choice of account for this run. Only a full folder path is accepted.
+    for key, value in (accounts or {}).items():
+        if key not in ACCOUNT_FOLDERS or not isinstance(value, str) or not os.path.isabs(value):
+            raise ValueError("Unsupported account setting.")
+        env[key] = value
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
 
@@ -518,6 +526,7 @@ def start(
     retry_push=False,
     provider_policy: Path | None = None,
     provider_usage: str = "",
+    accounts: dict | None = None,
 ) -> dict:
     if packet.get("token") != preview["token"] or packet.get("confirm") is not True:
         raise ValueError("The checkout or run changed. Review the launch again.")
@@ -670,7 +679,7 @@ def start(
         if previous:
             note_path(folder, previous).unlink(missing_ok=True)
         store(folder / "state", run)
-        env = environment()
+        env = environment(accounts)
         if provider_policy:
             # Only the application supplies this path. Projects and packets cannot.
             env["BOB_PROVIDER_POLICY"] = str(provider_policy)

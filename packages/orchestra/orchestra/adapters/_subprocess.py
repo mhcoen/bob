@@ -62,6 +62,11 @@ PASSTHROUGH_VARS: frozenset[str] = frozenset(
         "RTK_DB_PATH",
         "RTK_TEE",
         "RTK_TEE_DIR",
+        # The vendor's own setting for which signed-in account a client uses.
+        # A folder path, not a credential. Without it a run would silently
+        # use a different account from the one its caller chose.
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
         # Standard proxy environment. Not a credential in the excluded
         # sense: in a proxied environment (a sandboxed agent session, a
         # corporate network) the child CLI has NO network at all without

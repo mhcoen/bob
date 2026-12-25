@@ -30,8 +30,9 @@ from collections.abc import Callable
 from urllib.parse import urlsplit
 
 # An application reads this line to confirm that the engine follows its switches.
-# 1 follows the rules. 2 also follows "allowed".
-CONTRACT = 2
+# 1 follows the rules. 2 also follows "allowed". 3 also keeps the chosen account's folder
+# (CODEX_HOME, CLAUDE_CONFIG_DIR) for every client a run starts.
+CONTRACT = 3
 VARIABLE = "BOB_PROVIDER_POLICY"
 USAGE = "BOB_PROVIDER_USAGE"
 RUN = "BOB_PROVIDER_RUN"
