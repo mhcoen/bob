@@ -25,6 +25,8 @@ import time
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
+# An application reads this line to confirm that the engine follows its switches.
+CONTRACT = 1
 VARIABLE = "BOB_PROVIDER_POLICY"
 USAGE = "BOB_PROVIDER_USAGE"
 USAGE_EVERY = 300.0
