@@ -229,6 +229,7 @@ def ensure_subscription_preflight(
         return
 
     try:
+        billing.check_policy([cli, "--model", model or ""], env)
         billing.verify_login(cli, env, cwd)
     except billing.BillingError as exc:
         raise SubscriptionPreflightError(str(exc)) from exc
@@ -882,6 +883,7 @@ def _run_session(
     if env is None:
         raise ValueError("_run_session requires an explicit env from _prepare_session")
     session_env = env
+    billing.check_policy(cmd, session_env)
     billing.verify_login(cmd[0], session_env, cwd)
     cmd = billing.client_command(cmd, session_env)
     _last_output_lines.clear()

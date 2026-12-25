@@ -201,3 +201,22 @@ def test_codex_login_with_path_warning():
     for extra in ("Logged in using API key", "not signed in", success, note + " API key"):
         assert not subscription("codex", success, extra)
     assert not subscription("codex", success, note, 1)
+
+
+def test_paused_provider_starts_no_client(monkeypatch, tmp_path):
+    """The CLI must not start, not even its login check."""
+    policy = tmp_path / "policy.json"
+    rule = {"provider": "openai", "model": None, "reason": "OpenAI is off."}
+    policy.write_text(json.dumps({"version": 1, "revision": 1, "rules": [rule]}))
+    monkeypatch.setenv("BOB_PROVIDER_POLICY", str(policy))
+    started = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: started.append(a))
+    with pytest.raises(billing.BillingError, match="OpenAI is off. No model request sent"):
+        billing.verify_login("codex", {}, tmp_path)
+    with pytest.raises(billing.BillingError):
+        billing.check_policy(["codex", "exec", "-m", "gpt-6"], {})
+    billing.check_policy(["claude", "-p", "--model", "opus"], {})
+    with pytest.raises(billing.BillingError):
+        billing.check_endpoint("https://openrouter.ai/api/v1", "openai/gpt-6")
+    assert not started

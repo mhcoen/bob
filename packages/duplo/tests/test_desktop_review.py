@@ -323,3 +323,21 @@ def test_direct_review_transport(monkeypatch, provider, host, path, model):
         with pytest.raises(SoftwareDesignError, match=str(code)):
             direct_review(provider, "synthetic", "sample", 17)
     assert connection.call_count == client.close.call_count == client.request.call_count == 3
+
+
+def test_paused_reviewer_opens_no_connection(monkeypatch, tmp_path):
+    import http.client
+
+    from bob_tools.provider_policy import ProviderPaused
+
+    from duplo.revision_calls import direct_review
+
+    policy = tmp_path / "policy.json"
+    rule = dict(provider="moonshot", model=None, reason="Kimi is off.")
+    policy.write_text(json.dumps(dict(version=1, revision=1, rules=[rule])))
+    monkeypatch.setenv("BOB_PROVIDER_POLICY", str(policy))
+    opened = []
+    monkeypatch.setattr(http.client, "HTTPSConnection", lambda *a, **k: opened.append(a))
+    with pytest.raises(ProviderPaused, match="Kimi is off"):
+        direct_review("moonshot", "key", "prompt", 1)
+    assert not opened

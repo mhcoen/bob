@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from bob_tools import provider_policy
 from orchestra import billing
 from orchestra.adapters._subprocess import build_session_env
 
@@ -217,6 +218,11 @@ def _call_deepseek(config: dict, diff_text: str) -> str | None:
         method="POST",
     )
 
+    if provider_policy.restriction(
+        provider_policy.destination(config["base_url"], config["model"]), config["model"]
+    ):
+        print("  NOTES.md summary skipped: provider is off", flush=True)
+        return None
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             body = json.loads(resp.read().decode())
@@ -237,6 +243,10 @@ def _call_sonnet_fallback(diff_text: str, model: str = "sonnet") -> str | None:
     """
     prompt = f"{_SUMMARY_SYSTEM_PROMPT}\n\n{diff_text}"
     env = build_session_env(cli="claude", model=model, executor_config={})
+    if provider_policy.restriction("anthropic", model):
+        # An optional summary must not hold the run or reach a suspended provider.
+        print("  NOTES.md summary skipped: provider is off", flush=True)
+        return None
     billing.verify_login("claude", env)
     try:
         result = subprocess.run(

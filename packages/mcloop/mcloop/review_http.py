@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 
+from bob_tools import provider_policy
+
 
 def exchange(request: urllib.request.Request, limit: int, *, timeout: float = 90) -> bytes:
+    if os.environ.get(provider_policy.VARIABLE):
+        try:
+            model = json.loads(request.data or b"{}").get("model", "")
+        except (ValueError, AttributeError):
+            model = ""
+        provider_policy.check(provider_policy.destination(request.full_url, model), model)
     payload = {
         "url": request.full_url,
         "headers": dict(request.header_items()),

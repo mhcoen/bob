@@ -217,6 +217,7 @@ def _query_once(prompt: str, *, system: str, model: str) -> tuple[str, dict[str,
     if system:
         cmd.extend(["--system-prompt", system])
     env = build_session_env(cli="claude", model=model, executor_config={})
+    billing.check_policy(cmd, env)
     billing.verify_login("claude", env)
     try:
         process = subprocess.Popen(
@@ -357,6 +358,7 @@ def _query_with_images_once(
     if system:
         cmd.extend(["--system-prompt", system])
     env = build_session_env(cli="claude", model=model, executor_config={})
+    billing.check_policy(cmd, env)
     billing.verify_login("claude", env)
     try:
         result = subprocess.run(

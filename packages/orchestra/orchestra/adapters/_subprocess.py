@@ -1008,6 +1008,7 @@ def run_session(
     stdin_text: str | None = None
     if stdin_bytes is not None:
         stdin_text = stdin_bytes.decode("utf-8")
+    billing.check_policy(cmd, env)
     billing.verify_login(cmd[0], env, cwd)
     cmd = billing.client_command(cmd, env)
     session = SessionState()

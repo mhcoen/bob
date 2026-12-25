@@ -118,6 +118,9 @@ def direct_review(provider, key, prompt, timeout):
     if not key or provider not in DIRECT:
         raise SoftwareDesignError("The selected reviewer needs its own provider key.")
     host, path, model = DIRECT[provider]
+    from bob_tools import provider_policy
+
+    provider_policy.check(provider, model)
     client = http.client.HTTPSConnection(host, timeout=timeout)
     try:
         client.request(

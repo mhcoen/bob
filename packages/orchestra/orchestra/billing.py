@@ -101,6 +101,25 @@ def client_command(cmd: list[str], env: dict[str, str]) -> list[str]:
     return [cmd[0], *options, *cmd[1:]]
 
 
+def check_policy(cmd: list[str], env: dict[str, str]) -> None:
+    """Check the named model as well as its provider. verify_login repeats the provider check."""
+    from bob_tools import provider_policy
+
+    try:
+        provider_policy.check_client(cmd[0], env, provider_policy.command_model(cmd))
+    except provider_policy.ProviderPaused as exc:
+        raise BillingError(str(exc)) from None
+
+
+def check_endpoint(base_url: str, model: str) -> None:
+    from bob_tools import provider_policy
+
+    try:
+        provider_policy.check(provider_policy.destination(base_url, model), model)
+    except provider_policy.ProviderPaused as exc:
+        raise BillingError(str(exc)) from None
+
+
 def verify_login(cli: str, env: dict[str, str], cwd: str | os.PathLike[str] | None = None) -> None:
     """Verify the same native subscription environment immediately before dispatch."""
     from orchestra.adapters._subprocess import _load_mcloop_config
@@ -108,6 +127,12 @@ def verify_login(cli: str, env: dict[str, str], cwd: str | os.PathLike[str] | No
     cli = os.path.basename(cli)
     if cli not in PROVIDERS:
         return
+    from bob_tools import provider_policy
+
+    try:
+        provider_policy.check_client(cli, env, None)
+    except provider_policy.ProviderPaused as exc:
+        raise BillingError(str(exc)) from None
     # Prepared calls can outlive a CLI authorization. Recheck before each launch.
     config = _load_mcloop_config()
     choice = mode(config, PROVIDERS[cli])

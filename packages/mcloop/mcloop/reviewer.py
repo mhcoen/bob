@@ -185,7 +185,7 @@ def _run_review_via_rest(request: ReviewRequest, config: dict) -> list[ReviewFin
         return []
     model = config.get("model", "")
 
-    from orchestra.billing import check_routed_model
+    from orchestra.billing import check_endpoint, check_routed_model
 
     from mcloop.install_cmd import _load_mcloop_config
 
@@ -213,6 +213,7 @@ def _run_review_via_rest(request: ReviewRequest, config: dict) -> list[ReviewFin
         method="POST",
     )
 
+    check_endpoint(base_url, model)
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             body = json.loads(resp.read().decode())
