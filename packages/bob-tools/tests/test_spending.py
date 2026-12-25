@@ -30,7 +30,8 @@ def test_reservation_and_outcome(ledger):
     held = spending.reserve("deepseek", "flash", 5, "review", "job")
     assert held == dict(id="a1", limit=dict(max_tokens=9))
     spending.settle(held, "finish", provider="deepseek", status=500)
-    first, second = ledger.log()
+    checked, first, second = ledger.log()
+    assert checked["op"] == "check"
     assert (first["op"], first["bytes"], first["job"]) == ("reserve", 5, "job")
     assert (second["id"], second["status"]) == ("a1", 500)
 
@@ -50,3 +51,33 @@ def test_refusal_keeps_its_reason(ledger, monkeypatch):
     with pytest.raises(spending.SpendingRefused):
         spending.reserve("deepseek", "flash", 5, "review")
     spending.settle(dict(id="a"), "uncertain")  # The reply is kept if this fails.
+
+
+def test_a_supervised_run_waits_for_its_limit(ledger, monkeypatch):
+    ledger('{"refused":"Over the limit.","wait":true}')
+    monkeypatch.setattr(spending, "EVERY", 0)
+    held = []
+
+    def pause(reason, current):
+        held.append((reason, current()))
+        ledger("{}")  # Someone raises the limit.
+        assert current() == ""
+
+    monkeypatch.setattr(spending.provider_policy, "pause", pause)
+    spending.wait("deepseek", "flash", 5)
+    assert held == [("Over the limit.", "Over the limit.")]
+    assert {entry["op"] for entry in ledger.log()} == {"check"}
+
+
+def test_checks_are_spaced_out(ledger, monkeypatch):
+    ledger('{"refused":"Over the limit.","wait":true}')
+
+    def pause(reason, current):
+        for _ in range(5):
+            assert current()
+        raise RuntimeError("Stopped")
+
+    monkeypatch.setattr(spending.provider_policy, "pause", pause)
+    with pytest.raises(RuntimeError):
+        spending.wait("deepseek", "flash", 5)
+    assert len(ledger.log()) == 1

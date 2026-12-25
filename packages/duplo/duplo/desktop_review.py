@@ -495,14 +495,16 @@ def generate(root, job, request, invoke=None):
         if (job / "stop").exists():
             raise ValueError("Review stopped. No further calls were started.")
 
-    def ready(stage, role):
+    def ready(stage, role, size):
         """Hold the next call while its provider is off, before reserving it."""
-        from bob_tools import provider_policy
+        from bob_tools import provider_policy, spending
         from bob_tools.models import review_provider
 
         stopped()
         paid = provider and role is session.reviewer
         provider_policy.check(provider if paid else review_provider(role), role.model)
+        if paid:
+            spending.wait(provider, role.model, size, "duplo review", job.name)
 
     def guarded_call(work, role, prompt, timeout):
         stopped()

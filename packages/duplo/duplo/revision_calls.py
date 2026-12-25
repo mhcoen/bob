@@ -87,7 +87,7 @@ class RevisionSession(ReviewSession):
             "status": "reserved",
         }
         if self.ready:
-            self.ready(stage, role)
+            self.ready(stage, role, size)
         calls.append(record)
         self.save()
         print(
