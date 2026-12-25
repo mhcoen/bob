@@ -7,18 +7,26 @@ Set BOB_PROVIDER_POLICY to a JSON file with this outline. Without it, nothing ch
    "soft": false, "reason": "OpenAI is off."}]}
 
 The engine reads the file again for every request, so a switch also applies to
-retries and later tasks in a running process.
+retries and later tasks in a running process. A rule with "family": true names a
+model family such as "Fable" and covers each of its versions.
+
+If the file has "watch": true, the engine runs the JSON command in BOB_PROVIDER_USAGE
+before a request, at most every five minutes. The application may then update the file.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
 import time
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
 VARIABLE = "BOB_PROVIDER_POLICY"
+USAGE = "BOB_PROVIDER_USAGE"
+USAGE_EVERY = 300.0
 CLIENTS = {"claude": "anthropic", "codex": "openai"}
 HOSTS = {
     "api.openai.com": "openai",
@@ -47,15 +55,19 @@ class ProviderPaused(ValueError):
 
 
 def rules() -> list[dict]:
+    return policy()["rules"]
+
+
+def policy() -> dict:
     path = os.environ.get(VARIABLE)
     if not path:
-        return []
+        return {"rules": []}
     try:
         with open(path, encoding="utf-8") as stream:
             data = json.load(stream)
         if data["version"] != 1 or not isinstance(data["rules"], list):
             raise ValueError("Unsupported provider policy")
-        return data["rules"]
+        return data
     except (OSError, ValueError, KeyError, TypeError):
         raise ProviderPaused(UNREADABLE + " No model request sent.") from None
 
@@ -78,6 +90,39 @@ def same_model(blocked: str, requested: str) -> bool:
     )
 
 
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def in_family(family: str, requested: str) -> bool:
+    name = requested.rpartition("/")[2].split("[")[0]
+    return f"-{slug(family)}-" in f"-{slug(name)}-"
+
+
+_asked: list[float] = []
+
+
+def update_usage() -> None:
+    """Let the application refresh a usage reading that one of its rules needs."""
+    command = os.environ.get(USAGE)
+    if not command or not policy().get("watch"):
+        return
+    if _asked and time.monotonic() - _asked[0] < USAGE_EVERY:
+        return
+    _asked[:] = [time.monotonic()]
+    try:
+        subprocess.run(
+            json.loads(command),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, ValueError, TypeError, IndexError, subprocess.SubprocessError):
+        pass  # Without a new reading, the current rules still apply.
+
+
 def restriction(provider: str, model: str | None = "", now: float | None = None) -> str:
     """Return the reason to hold this request, or an empty string."""
     now = time.time() if now is None else now
@@ -93,7 +138,8 @@ def restriction(provider: str, model: str | None = "", now: float | None = None)
         blocked = rule.get("model")
         if blocked and model is None:
             continue
-        if not blocked or same_model(blocked, model or ""):
+        matches = in_family if rule.get("family") else same_model
+        if not blocked or matches(blocked, model or ""):
             return rule["reason"]
         if not model:
             return rule["reason"] + " Choose an exact model for this client."
@@ -108,6 +154,7 @@ def check(provider: str, model: str | None = "") -> None:
     # A damaged or missing file holds a supervised run too, instead of ending it.
     def current() -> str:
         try:
+            update_usage()
             return restriction(provider, model)
         except ProviderPaused:
             return UNREADABLE

@@ -515,6 +515,7 @@ def start(
     *,
     retry_push=False,
     provider_policy: Path | None = None,
+    provider_usage: str = "",
 ) -> dict:
     if packet.get("token") != preview["token"] or packet.get("confirm") is not True:
         raise ValueError("The checkout or run changed. Review the launch again.")
@@ -671,6 +672,7 @@ def start(
         if provider_policy:
             # Only the application supplies this path. Projects and packets cannot.
             env["BOB_PROVIDER_POLICY"] = str(provider_policy)
+            env["BOB_PROVIDER_USAGE"] = provider_usage
         try:
             proc = subprocess.Popen(
                 [

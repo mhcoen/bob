@@ -102,3 +102,43 @@ def test_supervised_process_waits_for_an_unreadable_file(switch, monkeypatch):
     monkeypatch.setattr(policy, "pause", pause)
     policy.check("openai", "gpt")
     assert held == [(policy.UNREADABLE, policy.UNREADABLE)]
+
+
+def test_a_family_rule_covers_each_version_only(switch):
+    switch(dict(provider="anthropic", model="Fable", family=True))
+    for held in ("claude-fable-5-2", "fable", "anthropic/claude-fable-6[1m]"):
+        assert policy.restriction("anthropic", held) == "Off."
+    for free in ("claude-opus-5-6", "opus", "claude-notfable-1"):
+        assert not policy.restriction("anthropic", free)
+    assert "exact model" in policy.restriction("anthropic", "")
+
+
+def test_a_watched_policy_asks_for_a_reading_before_a_request(switch, monkeypatch):
+    calls = []
+
+    def run(command, **options):
+        calls.append(command)
+        switch(dict(provider="anthropic", reason="Suspended."))  # The app updates it.
+
+    monkeypatch.setattr(policy.subprocess, "run", run)
+    monkeypatch.setattr(policy, "_asked", [])
+    monkeypatch.setenv(policy.USAGE, '["app", "usage"]')
+    policy.check("anthropic", "opus")
+    assert calls == []  # No rule needs a reading.
+    data = json.loads(switch.path.read_text())
+    switch.path.write_text(json.dumps(dict(data, watch=True)))
+    with pytest.raises(policy.ProviderPaused, match="Suspended"):
+        policy.check("anthropic", "opus")
+    switch.path.write_text(json.dumps(dict(data, watch=True)))
+    policy.check("anthropic", "opus")
+    assert calls == [["app", "usage"]]  # Not again within five minutes.
+
+
+def test_a_failed_reading_never_stops_or_frees_a_request(switch, monkeypatch):
+    monkeypatch.setattr(policy, "_asked", [])
+    for command in ("not json", '["/no/such/program"]', "[]"):
+        policy._asked.clear()
+        monkeypatch.setenv(policy.USAGE, command)
+        data = json.loads(switch.path.read_text())
+        switch.path.write_text(json.dumps(dict(data, watch=True)))
+        policy.check("anthropic", "opus")
