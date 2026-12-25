@@ -507,7 +507,14 @@ def fix_preview(folder, root, review=None):
 
 
 def start(
-    folder: Path, root: Path, python: Path, preview: dict, packet: dict, *, retry_push=False
+    folder: Path,
+    root: Path,
+    python: Path,
+    preview: dict,
+    packet: dict,
+    *,
+    retry_push=False,
+    provider_policy: Path | None = None,
 ) -> dict:
     if packet.get("token") != preview["token"] or packet.get("confirm") is not True:
         raise ValueError("The checkout or run changed. Review the launch again.")
@@ -660,6 +667,10 @@ def start(
         if previous:
             note_path(folder, previous).unlink(missing_ok=True)
         store(folder / "state", run)
+        env = environment()
+        if provider_policy:
+            # Only the application supplies this path. Projects and packets cannot.
+            env["BOB_PROVIDER_POLICY"] = str(provider_policy)
         try:
             proc = subprocess.Popen(
                 [
@@ -672,7 +683,7 @@ def start(
                     str(lease.fileno()),
                 ],
                 cwd=root,
-                env=environment(),
+                env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -693,6 +704,7 @@ class Session:
         self.output = ""
         self.last = 0.0
         self.lock = threading.RLock()
+        self.waiting = threading.Lock()
 
     def publish(self, **fields):
         with self.lock:
@@ -746,6 +758,28 @@ class Session:
         self.publish(state="running", question=None)
         path.unlink(missing_ok=True)
         return result
+
+    def hold(self, reason, restricted):
+        """Wait at a request boundary. Restoring the provider continues the same task."""
+        from bob_tools.provider_policy import ProviderPaused
+
+        question = dict(
+            id=uuid4().hex,
+            kind="provider",
+            title=reason + " McLoop is paused before its next model request. "
+            "Turn the provider on to continue, or stop this run.",
+            choices=["stop"],
+        )
+        with self.waiting:
+            self.publish(state="waiting", question=question)
+            path = self.folder / ("answer-" + question["id"])
+            while restricted():
+                if path.is_file():
+                    path.unlink(missing_ok=True)
+                    self.publish(state="running", question=None)
+                    raise ProviderPaused("Stopped by you. No model request sent.")
+                time.sleep(0.5)
+            self.publish(state="running", question=None)
 
 
 def execute(session):
@@ -877,6 +911,9 @@ def worker():
     sys.stdout = sys.stderr = session
     session.publish(state="running")
     threading.Thread(target=session.watch, daemon=True).start()
+    from bob_tools import provider_policy
+
+    provider_policy.pause = session.hold
     try:
         state, detail = execute(session)
     except (Exception, SystemExit, KeyboardInterrupt) as exc:
