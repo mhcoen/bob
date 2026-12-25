@@ -767,17 +767,21 @@ class Session:
         """Wait at a request boundary. Restoring the provider continues the same task."""
         from bob_tools.provider_policy import ProviderPaused
 
-        question = dict(
-            id=uuid4().hex,
-            kind="provider",
-            title=reason + " McLoop is paused before its next model request. "
-            "Turn the provider on to continue, or stop this run.",
-            choices=["stop"],
-        )
+        def title():
+            return (
+                reason + " McLoop is paused before its next model request. "
+                "Turn the provider on to continue, or stop this run."
+            )
+
+        question = dict(id=uuid4().hex, kind="provider", title=title(), choices=["stop"])
         with self.waiting:
             self.publish(state="waiting", question=question)
             path = self.folder / ("answer-" + question["id"])
-            while restricted():
+            while current := restricted():
+                if current != reason:  # Another rule can hold the run after the first one ends.
+                    reason = current
+                    question = dict(question, title=title())
+                    self.publish(question=question)
                 if path.is_file():
                     path.unlink(missing_ok=True)
                     self.publish(state="running", question=None)
@@ -917,6 +921,7 @@ def worker():
     threading.Thread(target=session.watch, daemon=True).start()
     from bob_tools import provider_policy
 
+    os.environ[provider_policy.RUN] = run["id"]
     provider_policy.pause = session.hold
     try:
         state, detail = execute(session)

@@ -46,6 +46,41 @@ def test_provider_times_and_missing_file(switch):
         policy.check("anthropic", "opus")
 
 
+def test_one_run_can_pass_only_a_soft_rule(switch, monkeypatch):
+    def allow(*rows):
+        data = json.loads(switch.path.read_text())
+        switch.path.write_text(json.dumps(dict(data, allowed=list(rows))))
+
+    monkeypatch.setenv(policy.RUN, "a")
+    soft = dict(provider="anthropic", soft=True, reason="Conserve.")
+    switch(soft)
+    for rows in (
+        [],
+        [dict(run="b", provider="anthropic")],
+        [dict(run="a", provider="openai")],
+    ):
+        allow(*rows)
+        assert policy.restriction("anthropic", "opus") == "Conserve."
+    switch(soft)
+    allow("damaged", dict(run="a", provider="anthropic"))
+    assert not policy.restriction("anthropic", "opus")
+    # An unidentified provider is not the one the person chose.
+    assert "Cannot confirm" in policy.restriction("unknown", "x")
+    monkeypatch.setenv(policy.RUN, "b")
+    assert policy.restriction("anthropic", "opus") == "Conserve."
+    monkeypatch.delenv(policy.RUN)
+    assert policy.restriction("anthropic", "opus") == "Conserve."
+    # A switch, a suspension or any other rule still holds the same run.
+    monkeypatch.setenv(policy.RUN, "a")
+    switch(soft, dict(provider="anthropic", model="claude-opus-5-6"))
+    allow(dict(run="a", provider="anthropic"))
+    assert policy.restriction("anthropic", "opus") == "Off."
+    assert not policy.restriction("anthropic", "claude-sonnet-5-6")
+    switch(soft, dict(provider="anthropic", soft=False))
+    allow(dict(run="a", provider="anthropic"))
+    assert policy.restriction("anthropic", "claude-sonnet-5-6") == "Off."
+
+
 def test_model_rules_and_unnamed_models(switch):
     switch(dict(provider="anthropic", model="claude-fable-5-2"))
     assert policy.restriction("anthropic", "claude-fable-5-2[1m]")

@@ -2038,6 +2038,11 @@ make several requests of its own.
 A rule can name one model, or a model family such as Fable that covers each of its
 versions.
 
+A rule marked `soft` is a preference to save a provider. The application can list a
+provider and a run ID under `allowed` when someone chooses that provider for one run.
+That run then passes the soft rule. Every other rule still holds it, and later runs
+wait as before.
+
 The application can also set `BOB_PROVIDER_USAGE` to a JSON list with a command that
 updates its usage reading. If the file asks for it, the engine starts that command
 before a request, at most every five minutes, and waits at most five seconds. Stopping

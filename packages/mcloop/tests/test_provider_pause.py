@@ -53,6 +53,24 @@ def test_restoring_the_provider_continues(tmp_path, monkeypatch, policy):
     assert session.run["state"] == "running" and session.run["question"] is None
 
 
+def test_the_question_names_the_rule_that_holds_now(tmp_path, monkeypatch, policy):
+    def act(session):
+        first = session.run["question"]
+        path = tmp_path / "policy.json"
+        data = json.loads(path.read_text())
+        data["rules"][0]["reason"] = "Suspended."
+        path.write_text(json.dumps(data))
+        deadline = time.monotonic() + 5
+        while "Suspended." not in session.run["question"]["title"] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert session.run["question"]["title"].startswith("Suspended.")
+        assert session.run["question"]["id"] == first["id"]
+        policy()
+
+    _, outcome = held(tmp_path, monkeypatch, act)
+    assert outcome == ["sent"]
+
+
 def test_stop_ends_without_a_request(tmp_path, monkeypatch, policy):
     def stop(session):
         question = session.run["question"]

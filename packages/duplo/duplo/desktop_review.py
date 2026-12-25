@@ -849,9 +849,13 @@ def command(request):
 def hold(job, reason, restricted):
     """Wait between calls. The review continues once, when the provider returns."""
     note = job / "held.json"
-    atomic_write_json(note, dict(reason=reason, since=time.time()))
+    since = time.time()
+    atomic_write_json(note, dict(reason=reason, since=since))
     try:
-        while restricted():
+        while current := restricted():
+            if current != reason:  # Another rule can hold the review after the first one ends.
+                reason = current
+                atomic_write_json(note, dict(reason=reason, since=since))
             stop_requested(job)
             time.sleep(0.5)
     finally:
@@ -871,6 +875,7 @@ def worker():
     if request.get("action") == "generate":
         from bob_tools import provider_policy
 
+        os.environ[provider_policy.RUN] = Path(request["job"]).name
         provider_policy.pause = partial(hold, Path(request["job"]))
         provider_policy.stopping = partial(stop_requested, Path(request["job"]))
     try:

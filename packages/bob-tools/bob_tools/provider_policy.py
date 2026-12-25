@@ -10,6 +10,10 @@ The engine reads the file again for every request, so a switch also applies to
 retries and later tasks in a running process. A rule with "family": true names a
 model family such as "Fable" and covers each of its versions.
 
+"allowed": [{"run": "...", "provider": "anthropic"}] lets one run pass a rule marked
+"soft". A supervised worker names its run in BOB_PROVIDER_RUN. Every other rule for
+that provider still applies, and no other run is covered.
+
 If the file has "watch": true, the engine runs the JSON command in BOB_PROVIDER_USAGE
 before a request, at most every five minutes. The application may then update the file.
 The request waits only a few seconds for it, and a stop request ends that wait.
@@ -26,9 +30,11 @@ from collections.abc import Callable
 from urllib.parse import urlsplit
 
 # An application reads this line to confirm that the engine follows its switches.
-CONTRACT = 1
+# 1 follows the rules. 2 also follows "allowed".
+CONTRACT = 2
 VARIABLE = "BOB_PROVIDER_POLICY"
 USAGE = "BOB_PROVIDER_USAGE"
+RUN = "BOB_PROVIDER_RUN"
 USAGE_EVERY = 300.0
 USAGE_WAIT = 5.0  # A late reading still applies to the next request.
 USAGE_LIMIT = 120.0
@@ -147,6 +153,18 @@ def update_usage(wait: float = 0) -> None:
         time.sleep(0.05)
 
 
+def allowed(provider: str) -> bool:
+    """Whether the person chose this provider for this run. Only soft rules yield."""
+    run = os.environ.get(RUN)
+    rows = policy().get("allowed") if run else None
+    return isinstance(rows, list) and any(
+        isinstance(row, dict)
+        and row.get("run") == run
+        and row.get("provider") == provider
+        for row in rows
+    )
+
+
 def restriction(provider: str, model: str | None = "", now: float | None = None) -> str:
     """Return the reason to hold this request, or an empty string."""
     now = time.time() if now is None else now
@@ -158,6 +176,12 @@ def restriction(provider: str, model: str | None = "", now: float | None = None)
     ]
     for rule in current:
         if rule["provider"] not in (provider, "*"):
+            continue
+        if (
+            rule.get("soft") is True
+            and rule["provider"] == provider
+            and allowed(provider)
+        ):
             continue
         blocked = rule.get("model")
         if blocked and model is None:
