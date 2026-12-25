@@ -1527,6 +1527,16 @@ Codex (subscription)` for codex, `Reviewer: claude-opus-4-7 via Claude
 Code (subscription)` for claude_code. Stale review files older than 24
 hours are cleaned up automatically.
 
+If an application's [provider switches](#provider-switches-from-an-application)
+turn the reviewer's provider off, McLoop records the review in
+`.mcloop/skipped-reviews/` and sends nothing. It runs that review once, against
+its original commit, when it next works on a task with the provider available.
+Several run one at a time. An attempt that was cut off after it started is not
+repeated, because it may already have been sent.
+
+A reviewer request that fails is currently reported as a review without
+findings.
+
 ## Multi-model coding patterns via Orchestra
 
 McLoop can route the per-edit invocation through
@@ -2024,6 +2034,14 @@ if the file is missing or damaged.
 
 A switch does not interrupt a client session that has already started. One session can
 make several requests of its own.
+
+A rule can name one model, or a model family such as Fable that covers each of its
+versions.
+
+The application can also set `BOB_PROVIDER_USAGE` to a JSON list with a command that
+updates its usage reading. If the file asks for it, the engine starts that command
+before a request, at most every five minutes, and waits at most five seconds. Stopping
+the run ends the wait.
 
 Commands you run in a terminal ignore an application's switches unless you set the
 variable yourself.
