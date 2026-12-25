@@ -2,6 +2,7 @@ import gzip
 import io
 import socket
 from pathlib import Path
+from random import Random
 import ssl
 import subprocess
 import threading
@@ -14,11 +15,13 @@ from mcloop import worker_identity
 CFG = dict(url="https://example.org/", mode="deep", role="docs", pages=15, depth=0)
 
 
-def exercise(graph, *, delay=1, stop=lambda: False, **settings):
+def exercise(graph, *, delay=1, stop=lambda: False, requests=None, **settings):
     seen = []
     now = [0.0]
 
     def fetch(url, check, account):
+        if requests is not None:
+            requests.append(url)
         if url.endswith("/robots.txt"):
             return st.Response(
                 200, {}, f"User-agent: *\nCrawl-delay: {delay}\nDisallow: /blocked".encode()
@@ -328,6 +331,34 @@ def test_redirect_limit_is_independent_of_attempts(hops):
         assert result["state"] == "failed" and "redirect" in result["issues"][0]["reason"]
 
 
+@pytest.mark.parametrize("pages,usable", [(3, 2), (4, 3)])
+def test_request_ceiling_includes_robots_and_redirects(pages, usable):
+    # One policy request, then five, six and six requests for three pages.
+    # P=3 stops mid-redirect. P=4 finishes page three but cannot start page four.
+    graph = {}
+    paths = ["/robots.txt"]
+    for start, hops, child in [("/", 4, "/a"), ("/a", 5, "/b"), ("/b", 5, "/c")]:
+        chain = [start] + [f"{start}{i}" for i in range(1, hops + 1)]
+        paths.extend(chain)
+        for src, dest in zip(chain, chain[1:]):
+            graph[src] = st.Response(302, {"location": dest}, b"")
+        graph[chain[-1]] = [child]
+
+    requests = []
+    result, _ = exercise(graph, pages=pages, requests=requests)
+    limit = 2 * pages + 10
+    assert len(requests) == limit
+    assert [urlsplit(url).path for url in requests] == paths[:limit]
+    assert result["state"] == "partial" and result["reason"] == "Request limit"
+    assert result["progress"]["attempts"] == 3
+    assert result["progress"]["usable"] == usable
+    if pages == 4:
+        assert result["progress"]["remaining"] == 1
+        assert result["issues"] == [dict(url=CFG["url"] + "c", reason="Not visited")]
+    else:
+        assert result["progress"]["remaining"] == 0
+
+
 @pytest.mark.parametrize("location", ["/rules", "https://outside.invalid/rules", "/robots.txt"])
 def test_robots_redirect_policy(location):
     visited = []
@@ -395,6 +426,24 @@ def test_gzip_expansion_stops_at_response_limit(monkeypatch):
         stream(monkeypatch, body, "gzip", network)
     # Refusing after decompressing the entire chunk would still raise above.
     assert network.decoded <= 2 * st.MIB + 1
+
+
+def test_gzip_limit_includes_previously_decoded_chunks(monkeypatch):
+    # An incompressible prefix fills a wire read before the highly compressed tail.
+    body = gzip.compress(Random(0).randbytes(40 * 1024) + b"x" * (4 * st.MIB))
+    network = st.Network(15, lambda: False, lambda *a: None)
+    chunks = []
+    account = network.account
+
+    def observe(raw, decoded):
+        chunks.append(decoded)
+        account(raw, decoded)
+
+    monkeypatch.setattr(network, "account", observe)
+    with pytest.raises(st.Denied, match="too large"):
+        stream(monkeypatch, body, "gzip", network)
+    assert len(chunks) >= 2 and chunks[0] > 0
+    assert network.decoded == 2 * st.MIB + 1
 
 
 @pytest.mark.parametrize("compressed", [True, False])

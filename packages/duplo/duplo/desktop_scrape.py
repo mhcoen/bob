@@ -164,12 +164,13 @@ def crawl(settings, stop, emit, **network_args):
             issues.append(dict(url=url[:1024], reason=detail))
 
     try:
-        for _, url, level in fetcher.page_stream(frontier, breadth_first=True):
+        for priority, url, level in fetcher.page_stream(frontier, breadth_first=True):
             net.check()
             if url in read:
                 continue
-            if report["attempts"] >= cap:
-                frontier.append((0, url, level))
+            attempts_before = report["attempts"]
+            if attempts_before >= cap:
+                frontier.insert(0, (priority, url, level))
                 reason = "Page limit reached"
                 break
 
@@ -222,6 +223,12 @@ def crawl(settings, stop, emit, **network_args):
                         issue(target, "Non-page link")
                     else:
                         frontier.append((fetcher.score_link(target, anchor), target, level + 1))
+            except Halt:
+                # page_stream already popped this link. A halt before the first
+                # content request leaves it unvisited, unlike a halt mid-redirect.
+                if report["attempts"] == attempts_before:
+                    frontier.insert(0, (priority, url, level))
+                raise
             except Redirect as exc:
                 if not level:
                     return dict(state="redirect", destination=str(exc), progress=report)
