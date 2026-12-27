@@ -1091,7 +1091,7 @@ def _analyze_new_files(
             summary.images_analyzed = len(design.source_images)
             analyzed_anything = True
         else:
-            print("  Could not extract design details from images.")
+            print(f"  Could not read the design from the images. {design.error}")
     elif design_input:
         record_failure(
             "orchestrator:design_extraction",
@@ -1279,7 +1279,7 @@ def _rescrape_product_url(
                 save_design_requirements(dataclasses.asdict(design))
                 print(f"  Updated design from {len(design.source_images)} image(s).")
             else:
-                print("  Could not extract design details from images.")
+                print(f"  Could not read the design from the images. {design.error}")
         elif design_input:
             record_failure(
                 "orchestrator:design_extraction",
@@ -1952,7 +1952,7 @@ def _subsequent_run() -> None:
                 save_design_requirements(dataclasses.asdict(design))
                 print(f"  Updated design from {len(design.source_images)} image(s).")
             else:
-                print("  Could not extract design details from images.")
+                print(f"  Could not read the design from the images. {design.error}")
         elif design_input:
             record_failure(
                 "orchestrator:design_extraction",

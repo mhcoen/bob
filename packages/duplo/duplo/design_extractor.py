@@ -1,12 +1,17 @@
-"""Extract visual design details from images using Claude Vision."""
+"""Extract visual design details from images with a vision model."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-from duplo.design import IterativeDesignError, run_iterative_design
+from orchestra.config import load_config
+from orchestra.registry.registry import BUILTIN_MODEL_IDENTIFIERS
+
+from duplo import claude_cli, codex_cli
+from duplo.diagnostics import record_failure
 from duplo.parsing import extract_json
 
 _SYSTEM = """\
@@ -34,6 +39,8 @@ Be specific about what you see. Use hex colors, approximate pixel sizes,
 and concrete descriptions. If you cannot determine a value, use "unknown".
 """
 
+_PROMPT = "Analyse the attached screenshot(s) and return ONLY the JSON object as described."
+
 _MAX_IMAGES = 10
 
 
@@ -47,46 +54,112 @@ class DesignRequirements:
     layout: dict[str, str] = field(default_factory=dict)
     components: list[dict[str, str]] = field(default_factory=list)
     source_images: list[str] = field(default_factory=list)
+    reader: str = ""
+    error: str = ""
+
+
+VISION_ROLE = "vision"
+
+
+def _readers() -> list[tuple[str, Any, type[Exception], dict[str, str]]]:
+    """Choose which model reads the images.
+
+    A ``vision`` role in the Orchestra config (``~/.orchestra/config.json``
+    or the project's ``.orchestra/config.json``) names the one model to
+    use, in the same form as every other role. Without it, GPT through
+    Codex reads first and Claude reads if that call fails.
+
+    Raises:
+        ValueError: If the ``vision`` role names a model that cannot be
+            sent images.
+    """
+    codex = (codex_cli.query_with_images, codex_cli.CodexCliError)
+    claude = (claude_cli.query_with_images, claude_cli.ClaudeCliError)
+    binding = load_config(project_dir=Path.cwd()).roles.get(VISION_ROLE)
+    if binding is None:
+        return [("GPT (Codex)", *codex, {}), ("Claude", *claude, {})]
+
+    adapter, model = binding.adapter, binding.model
+    if adapter is None:
+        known = BUILTIN_MODEL_IDENTIFIERS.get(model or "")
+        if known is None:
+            raise ValueError(
+                f"The {VISION_ROLE} role names the unknown model {model!r}."
+                " Choose a model that can read images."
+            )
+        adapter, model = known.adapter, known.model
+    chosen = {"model": model} if model else {}
+    if adapter in ("codex_text", "codex_agent"):
+        return [(f"{model or 'GPT'} (Codex)", *codex, chosen)]
+    if adapter in ("claude_code_text", "claude_code_agent"):
+        return [(f"{model or 'Claude'} (Claude Code)", *claude, chosen)]
+    raise ValueError(
+        f"The {VISION_ROLE} role uses {adapter}, which cannot be sent images."
+        " Choose a Codex or Claude Code model that can read images."
+    )
 
 
 def extract_design(images: list[Path]) -> DesignRequirements:
     """Analyse reference images and extract visual design requirements.
 
-    Routes the extraction through ``duplo.design.run_iterative_design``
-    so the judge/reviewer loop produces and critiques the visual-design
-    JSON instead of a single-model invocation. The seed input embeds
-    the system instructions plus absolute paths to up to ``_MAX_IMAGES``
-    images so the bound roles can read them. Returns the same
-    :class:`DesignRequirements` shape as before so callers do not change.
+    Makes one vision request with up to ``_MAX_IMAGES`` images attached.
+    ``_readers`` chooses the model. A set ``vision`` role is used alone.
+    Otherwise GPT through Codex reads first and Claude reads if that fails.
 
     Args:
         images: Paths to reference image files (PNG, JPG, GIF, WEBP).
 
     Returns:
-        A :class:`DesignRequirements` with extracted visual details.
-        Returns an empty instance if no images are provided or extraction
-        fails.
+        A :class:`DesignRequirements` with extracted visual details. When
+        nothing could be extracted, the fields are empty and ``error``
+        says why. The reason is also written to the diagnostics log.
     """
     if not images:
         return DesignRequirements()
 
-    to_send = images[:_MAX_IMAGES]
+    to_send = [Path(p) for p in images[:_MAX_IMAGES]]
     source_names = [img.name for img in to_send]
 
-    image_lines = "\n".join(f"- {Path(p).resolve()}" for p in to_send)
-    seed_input = (
-        f"{_SYSTEM}\n"
-        "Read the following image files using the Read tool, then "
-        "analyse them and return ONLY the JSON object as described.\n\n"
-        f"Image files:\n{image_lines}\n"
-    )
+    def failed(reason: str) -> DesignRequirements:
+        record_failure(
+            "design_extractor:extract_design",
+            "llm",
+            reason,
+            context={"images": source_names},
+        )
+        return DesignRequirements(source_images=source_names, error=reason)
+
+    missing = [str(p) for p in to_send if not p.is_file()]
+    if missing:
+        return failed(f"image file not found: {', '.join(missing)}")
+
     try:
-        raw = run_iterative_design(seed_input)
-    except IterativeDesignError:
-        return DesignRequirements(source_images=source_names)
-    result = _parse_design(raw)
-    result.source_images = source_names
-    return result
+        readers = _readers()
+    except ValueError as exc:
+        return failed(str(exc))
+
+    reasons: list[str] = []
+    for reader, call, error_type, model in readers:
+        try:
+            raw = call(_PROMPT, to_send, system=_SYSTEM, call_site="design_extractor", **model)
+        except error_type as exc:
+            reasons.append(f"{reader}: {exc}")
+            continue
+        result = _parse_design(raw)
+        if result.colors or result.fonts or result.layout:
+            result.source_images = source_names
+            result.reader = reader
+            if reasons:
+                # Another reader answered. Keep why the first one could not.
+                record_failure(
+                    "design_extractor:extract_design",
+                    "llm",
+                    f"{reader} read the images after an earlier failure. " + "; ".join(reasons),
+                    context={"images": source_names},
+                )
+            return result
+        reasons.append(f"{reader}: the answer held no design details")
+    return failed("; ".join(reasons))
 
 
 def _parse_design(raw: str) -> DesignRequirements:
