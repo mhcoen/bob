@@ -10534,13 +10534,15 @@ def test_resume_failed_final_audit(tmp_path, capsys):
             )
         )
     )
-    status, _ = _run_loop_with_patches(
-        plan,
-        extra_patches={
-            "mcloop.main._get_git_hash": "abc",
-            "mcloop.main._run_audit_fix_cycle": AuditResult.failed,
-        },
-    )
+    with patch("mcloop.display.operator", candidate=None, run={}) as operator:
+        status, _ = _run_loop_with_patches(
+            plan,
+            extra_patches={
+                "mcloop.main._get_git_hash": "abc",
+                "mcloop.main._run_audit_fix_cycle": AuditResult.failed,
+            },
+        )
+    operator.publish.assert_any_call(finalAudit=True, activeTask="")
     assert "Retrying failed final audit" in capsys.readouterr().out
     assert status.status == "failure"
     assert json.loads(previous.read_text())["commit_hashes"] == ["abc"]

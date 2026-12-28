@@ -3956,6 +3956,8 @@ def run_loop(
                 from mcloop.audit import AuditResult
 
                 _lifecycle._current_phase = "audit"
+                if display.operator:
+                    display.operator.publish(finalAudit=True, activeTask="")
                 _lifecycle._phase_start_time = time.monotonic()
                 _audit_start = time.monotonic()
                 audit_result = _run_audit_fix_cycle(
