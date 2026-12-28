@@ -267,8 +267,10 @@ def test_unattended_tasks_recover_provider_and_verdict_failures(project, monkeyp
     assert not pending_receipts(root)
 
 
-@pytest.mark.parametrize("failure", ["rejection", "evidence"])
-def test_review_findings_and_evidence_errors_get_one_editor_repair(project, monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["rejection", "evidence", "different", "same"])
+def test_review_findings_and_evidence_errors_get_bounded_editor_repairs(
+    project, monkeypatch, failure
+):
     root, policy, baseline = project
     plan = root / "PLAN.md"
     plan.write_text(canonical_plan_text("- [ ] Implement result [accept: command-exit: oracle]\n"))
@@ -279,7 +281,7 @@ def test_review_findings_and_evidence_errors_get_one_editor_repair(project, monk
 
     def editor(task, *args, **kwargs):
         editors.append(kwargs)
-        if failure == "rejection":
+        if failure != "evidence":
             (root / "ports.swift").write_text(f"struct Plan{len(editors)} {{}}\n")
         data = json.loads(json.dumps(evidence))
         if failure == "evidence" and len(editors) == 1:
@@ -294,9 +296,13 @@ def test_review_findings_and_evidence_errors_get_one_editor_repair(project, monk
     def provider(_, packet):
         requests.append(1)
         value = json.loads(accept_all(packet))
-        if failure == "rejection" and len(requests) == 1:
+        if failure != "evidence" and len(requests) <= (1 if failure == "rejection" else 2):
             value["verdict"] = "reject"
-            value["findings"] = ["The required behavior is absent."]
+            value["findings"] = [
+                "Missing rounding."
+                if failure == "different" and len(requests) == 2
+                else "The required behavior is absent."
+            ]
             value["requirements"][0]["satisfied"] = False
         return json.dumps(value)
 
@@ -312,11 +318,17 @@ def test_review_findings_and_evidence_errors_get_one_editor_repair(project, monk
                 "mcloop.main._maybe_auto_wrap": lambda *a: None,
             },
         )
-    assert status.ok and parse(plan)[0].checked
-    assert len(editors) == 2
-    assert len(checks) == (2 if failure == "rejection" else 1)
-    assert len(requests) == (2 if failure == "rejection" else 1)
+    if failure == "same":
+        assert not status.ok and not parse(plan)[0].checked
+        assert "The required behavior is absent." in status.detail
+    else:
+        assert status.ok and parse(plan)[0].checked
+    assert len(editors) == (3 if failure == "different" else 2)
+    assert len(checks) == len(requests) == (1 if failure == "evidence" else len(editors))
     assert "Repair" in editors[1]["prior_errors"]
+    if failure == "different":
+        assert "Missing rounding." in editors[2]["prior_errors"]
+        assert "The required behavior is absent." in editors[2]["prior_errors"]
     assert not pending_receipts(root)
 
 

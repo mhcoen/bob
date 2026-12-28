@@ -57,6 +57,73 @@ def instruction(value: str) -> str:
     return value.strip()
 
 
+def rejection(data):
+    """Read the final failed task only, including workers predating structured detail."""
+    detail = data.get("detail", "")
+    if data.get("state") != "failed" or not detail.startswith("Task failed: "):
+        return ""
+    summary = data.get("output", "").rpartition("\nFailed: ")[2]
+    if not summary or detail.splitlines()[0][13:] not in summary.splitlines()[0]:
+        return ""
+    reason = summary.partition("\n")[2].strip().splitlines()
+    return (
+        reason[0][:4000] if reason and reason[0].startswith("Requirement review rejected:") else ""
+    )
+
+
+def repair_preview(folder, root, previous):
+    """Only reuse exact files that the previous worker exposed to Code."""
+    reason = rejection(previous)
+    if not reason or not previous.get("availableInCode") or previous.get("root") != str(root):
+        return {}
+    task = load(folder / "manual-task")
+    saved = folder / ("candidate-" + previous["id"])
+    plan = root / "PLAN.md"
+    if (
+        not task.get("taskID")
+        or task.get("root") != str(root)
+        or task.get("file") != "PLAN.md"
+        or previous["detail"].splitlines()[0] != f"Task failed: [{task['taskID']}] {task['label']}"
+        or not saved.is_dir()
+        or saved.is_symlink()
+        or str(saved) != previous.get("candidate")
+        or task["base"] != git(root, "rev-parse", "HEAD")
+        or task["base"] != git(saved, "rev-parse", "HEAD")
+        or task["branch"] != git(root, "symbolic-ref", "HEAD")
+        or not plan.is_file()
+        or hashlib.sha256(plan.read_bytes()).hexdigest() != task["digest"]
+    ):
+        return {}
+    names = set(git(saved, "diff", "--cached", "--no-renames", "--name-only", "-z").split("\0"))
+    names -= {"", "PLAN.md", "BUGS.md", *previous.get("documents", [])}
+    dirty = {
+        line[3:]: line[:2]
+        for line in git(root, "status", "--porcelain=v1", "--no-renames", "-zuall").split("\0")
+        if line
+    }
+    hashes = {}
+    for name in sorted(names):
+        path = root / name
+        if (
+            dirty.get(name) not in (" M", "??")
+            or not path.is_file()
+            or path.resolve() != path
+            or path.stat().st_size > 8 << 20
+            or name in ("SPEC.md", "SOFTWARE_DESIGN.md", "mcloop.json")
+            or name.startswith((".mcloop/", ".duplo/", ".orchestra/"))
+        ):
+            return {}
+        original = git(saved, "show", ":" + name, raw=True)
+        if path.read_bytes() != original:
+            return {}
+        hashes[name] = hashlib.sha256(original).hexdigest()
+    if not hashes:
+        return {}
+    result = dict(task=task["taskID"], reason=reason, files=hashes)
+    result["token"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+    return result
+
+
 def status(folder: Path) -> dict:
     data = load(folder / "state")
     if not data:
@@ -106,6 +173,9 @@ def status(folder: Path) -> dict:
                 state="changed",
                 detail="Changed since verification. Check this revision again.",
             )
+    if reason := rejection(data):
+        data["reviewFinding"] = reason
+        data["detail"] = data["detail"].splitlines()[0] + "\n" + reason
     data["notePending"] = note_path(folder, data).is_file()
     if data.get("root"):
         data["skippedReviews"] = skipped_reviews.listing(Path(data["root"]))
@@ -637,6 +707,13 @@ def start(
             raise ValueError("Finish the interrupted local commit before starting more work.")
         if packet.get("previous") != previous.get("id", ""):
             raise ValueError("This start was already superseded.")
+        repair = {}
+        if not retry_push and mode in ("one", "stage", "all"):
+            repair = repair_preview(folder, root, previous)
+            if (repair or packet.get("repair")) and (
+                not repair or packet.get("repair") != repair["token"]
+            ):
+                raise ValueError("Saved review work changed. Reopen Resume before starting.")
         held = previous.get("heldRevision") if previous.get("root") == str(root) else None
         if mode == "reverify" and not (push and held):
             raise ValueError("Select the held revision and approve publication first.")
@@ -679,6 +756,7 @@ def start(
             mode=mode,
             client=client,
             selected=selected,
+            repair=repair,
             tickReviewer=reviewer if tick else None,
             task=task["id"] if mode == "adopt" else "",
             retry=packet.get("retry") is True,

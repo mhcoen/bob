@@ -857,3 +857,52 @@ def test_desktop_audit_delivery(history, monkeypatch, case):
             root, "rev-parse", "HEAD^{tree}"
         )
         assert data["observations"][1]["commit_hash"] == managed.git(root, "rev-parse", "HEAD")
+
+
+def test_resume_only_uses_unchanged_saved_review_work(history):
+    from mcloop.desktop import repair_preview
+
+    root, _, _, session = history
+    session.folder = root.parent
+    plan = root / "PLAN.md"
+    plan.write_text(canonical_plan_text("# Plan\n\n- [ ] Format values\n"))
+    command(root, "add", "PLAN.md")
+    command(root, "commit", "-qm", "Plan")
+    base = managed.git(root, "rev-parse", "HEAD")
+    session.run.update(
+        id="first",
+        root=str(root),
+        before=base,
+        branch="main",
+        documents=[],
+        push=False,
+        client="codex",
+    )
+    task = find_next(parse(plan))
+    label = f"[{task.task_id}] {task.text}"
+    with Candidate(session, root) as work:
+        work.remember_task(work.path / "PLAN.md", task, base)
+        (work.path / "task").write_text("saved")
+        (work.path / "new").mkdir()
+        (work.path / "new/test").write_text("test")
+        work.preserve()
+    session.run.update(
+        state="failed",
+        detail="Task failed: " + label,
+        output=f"\nFailed: 1) {label} [3s]\n  Requirement review rejected: rounding\n",
+    )
+    (root / "personal").write_text("private")
+    repair = repair_preview(session.folder, root, session.run)
+    assert set(repair["files"]) == {"task", "new/test"}
+    (root / "task").write_text("personal")
+    assert not repair_preview(session.folder, root, session.run)
+    (root / "task").write_text("saved")
+    session.run.update(id="again", repair=repair)
+    with Candidate(session, root) as work:
+        assert (work.path / "task").read_text() == "saved"
+        assert (work.path / "new/test").read_text() == "test"
+        assert not (work.path / "personal").exists()
+        (work.path / "task").write_text("repaired")
+        work.complete("Repair", [task], work.path / "PLAN.md")
+    assert (root / "task").read_text() == "repaired"
+    assert (root / "personal").read_text() == "private"

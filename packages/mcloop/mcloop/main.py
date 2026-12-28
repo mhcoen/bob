@@ -2436,7 +2436,11 @@ def run_loop(
         # tree the loop scopes against, producing an identical scoped
         # verdict. Best-effort; the adapter fails closed if it's missing.
         _write_task_baseline(project_dir, task_start_sha)
+        repair = {}
         if work := display.candidate():
+            repair = work.repair
+            if repair and repair["task"] != task.task_id:
+                raise ValueError("The next task differs from the saved repair.")
             work.remember_task(active_file, task, task_start_sha)
         success = False
         # Reset per-task parity-field locals so the no-success summary
@@ -2453,7 +2457,8 @@ def run_loop(
         editor_attempts = 0
         acceptance_repairs = 0
         review_repairs = 0
-        acceptance_repair_pending = False
+        rejected_findings: list[str] = []
+        acceptance_repair_pending = bool(repair)
 
         def task_checks(root, **kwargs):
             check = review_resume.checked_stage(
@@ -2489,17 +2494,26 @@ def run_loop(
             if not review.blocked and task_review_policy.enabled:
                 review_resume.clear(project_dir, review_key)
             terminal_task_failure = True
-            if RECOVERY.can_repair(review, review_repairs, attempt < max_retries):
+            repeated = review.output in rejected_findings
+            if not review.blocked:
+                rejected_findings.append(review.output)
+            if not repeated and RECOVERY.can_repair(review, review_repairs, attempt < max_retries):
                 review_repairs += 1
                 terminal_task_failure = False
                 acceptance_repair_pending = True
+                if len(rejected_findings) > 1:
+                    last_error += "\nKeep earlier repairs intact:\n" + "\n".join(
+                        rejected_findings[:-1]
+                    )
                 last_error += (
                     "\nRepair the independent review findings in the existing work. "
                     "Preserve accepted contracts and test assertions. "
                     "Update evidence for the repair."
                 )
                 print(
-                    formatting.system_msg("Repairing requirement review findings once."),
+                    formatting.system_msg(
+                        f"Repairing review findings (attempt {attempt + 1}/{max_retries})."
+                    ),
                     flush=True,
                 )
             print(formatting.error_msg(last_error), flush=True)
@@ -2566,6 +2580,17 @@ def run_loop(
                 pending_switch_reason = ""
             attempt = 0
             last_error = ""
+            if repair:
+                last_error = (
+                    "Repair saved work. Keep completed edits and tests. Update evidence.\n"
+                    + repair["reason"]
+                )
+                print(
+                    formatting.system_msg(
+                        f"Resuming {task.task_id} from {len(repair['files'])} saved files."
+                    ),
+                    flush=True,
+                )
             limit_hit = False
             # Runaway backstop for the single-chain limit-poll path,
             # mirroring the batch one: a genuine 5-hour cap at 10-min
@@ -3651,6 +3676,12 @@ def run_loop(
                 level="error",
             )
             terminal_failure = f"Task failed: {format_task_id(task)}{task.text}"
+            if (
+                rejected_findings
+                and terminal_task_failure
+                and last_error.startswith(rejected_findings[-1])
+            ):
+                terminal_failure += "\n" + rejected_findings[-1]
             _ledger_settle(
                 label,
                 TaskOutcome(
@@ -3942,7 +3973,7 @@ def run_loop(
         total,
         project_dir,
         notes_snapshot,
-        completed_stage=completed_stage or "",
+        completed_stage="" if terminal_failure else completed_stage or "",
         stop_reason=_stop_reason,
     )
     if terminal_failure:

@@ -200,7 +200,8 @@ class Candidate:
         self.pending = None
         self.execution_id = self.receipt_id = None
         self.ticked = {}
-        self.included = set(session.run["documents"])
+        self.repair = session.run.get("repair") or {}
+        self.included = set(session.run["documents"]) | set(self.repair.get("files", {}))
         self.keep = False
         self.progress = []
         self.private_inputs = {}
@@ -305,8 +306,17 @@ class Candidate:
             raise ValueError("Tracked McLoop state requires a separate clean project checkout.")
         runtime.symlink_to(root / ".mcloop", target_is_directory=True)
         for name in self.included:
+            if name in self.repair.get("files", {}):
+                if (root / name).resolve() != root / name or (
+                    path / name
+                ).resolve() != path / name:
+                    raise ValueError("Saved repair path changed.")
+                (path / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / name, path / name)
         self.inputs = {name: (path / name).read_bytes() for name in self.included}
+        for name, digest in self.repair.get("files", {}).items():
+            if hashlib.sha256(self.inputs[name]).hexdigest() != digest:
+                raise ValueError("Saved repair files changed. Refresh the preview.")
         tick = self.session.run.get("review", {}).get("tickTask")
         if tick:
             # Live guards keep watching the ticked document. Only the private
@@ -418,7 +428,7 @@ class Candidate:
             names = set(
                 git(self.path, "diff", "--cached", "--no-renames", "--name-only", "-z").split("\0")
             )
-            names -= {"", "PLAN.md", "BUGS.md", *self.included}
+            names -= {"", "PLAN.md", "BUGS.md", *self.session.run["documents"]}
             if names:
                 self.guard_paths(names)
                 with deliver_files(self, git(self.path, "write-tree"), names, command):
@@ -705,6 +715,7 @@ class Candidate:
         for name in self.included & names:
             self.original.pop(name, None)
         self.included.difference_update(names)
+        self.repair = {}
         self.session.publish(committed=revision)
         display.report("local_commit", revision=revision[:12])
         return revision
