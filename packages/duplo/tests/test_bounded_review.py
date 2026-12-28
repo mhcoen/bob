@@ -254,3 +254,21 @@ def test_interrupted_judgment_keeps_settled_finding_disposition(tmp_path, monkey
     record = sd._read_state(tmp_path)["attempts"][-1]
     assert record["findings"][0]["status"] == "resolved"
     assert not record["accepted"]
+
+
+def test_numbered_detail_is_preserved_for_review_only_when_all_features_are_covered():
+    raw = sample_design(("Dictation", "R-001 Pause input"))
+    detail = raw["coverage"][1]
+    design = br.prepare_author_design(raw, ["Dictation"], "**R-001** Pause input")
+    assert design["coverage"] == raw["coverage"][:1]
+    assert len(raw["coverage"]) == 2
+    for value in (detail["requirement"], detail["explanation"], *detail["decision_ids"]):
+        assert value in design["verification"]
+    sd.validate_design(design, ["Dictation"])
+    with pytest.raises(sd.SoftwareDesignError):
+        br.prepare_author_design(raw, ["Dictation"], "R-0010")
+    with pytest.raises(sd.SoftwareDesignError):
+        br.prepare_author_design(raw, ["Dictation", "Export"], "R-001")
+    detail["decision_ids"] = ["D-999"]
+    with pytest.raises(sd.SoftwareDesignError, match="Unknown decision"):
+        br.prepare_author_design(raw, ["Dictation"], "R-001")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -306,7 +307,6 @@ justifies acceptance. Return the judgment within 12000 characters."""
 
 def focused_candidate(design, patch, ledger):
     """Include global contracts and decisions connected by explicit references."""
-    import re
     from duplo.software_design import SECTIONS
 
     decisions = {d["id"]: d for d in design["decisions"]}
@@ -354,12 +354,41 @@ PATCH_INSTRUCTIONS = (
 )
 
 
+def prepare_author_design(design, requirements, specification):
+    """Keep numbered spec details in the proposal without inventing feature keys."""
+    from duplo.software_design import validate_design
+
+    validate_design(design, requirements, allow_blocking=True, allow_incomplete_coverage=True)
+    names = set(requirements)
+    rows = design["coverage"]
+    extra = [row for row in rows if row["requirement"] not in names]
+    labels = set(re.findall(r"\bR-[0-9]+\b", specification))
+    if extra and names and names <= {row["requirement"] for row in rows} and all(
+        row["requirement"].split(" ", 1)[0] in labels for row in extra
+    ):
+        notes = [
+            f"{row['requirement']} ({', '.join(row['decision_ids'])}): {row['explanation']}"
+            for row in extra
+        ]
+        design = dict(
+            design,
+            coverage=[row for row in rows if row["requirement"] in names],
+            verification=design["verification"] + "\n\n" + "\n".join(notes),
+        )
+    validate_design(design, requirements, allow_blocking=True)
+    return design
+
+
 def author_instructions():
     from duplo.software_design import ASSETS
 
     return (ASSETS / "templates/software_design_author.md").read_text().split(
         "Review inputs and proposal schema:"
-    )[0] + "\nReturn the design within 50000 characters."
+    )[0] + (
+        "\nUse each inputs.requirements name verbatim exactly once in coverage. "
+        "Put numbered examples and detailed acceptance cases in verification. "
+        "Return the design within 50000 characters."
+    )
 
 
 def review_design(root, inputs, config, prior, session, checkpoint):
@@ -389,7 +418,7 @@ def review_design(root, inputs, config, prior, session, checkpoint):
                 {"inputs": inputs, "schema": _schema("software_design.json")},
             )
         )
-        validate_design(design, requirements, allow_blocking=True)
+        design = prepare_author_design(design, requirements, inputs["specification"])
     evidence = {
         "proposal": json.dumps(design),
         "review": "",
