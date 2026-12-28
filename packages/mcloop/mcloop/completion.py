@@ -340,6 +340,7 @@ class Completion:
         output: str,
         baseline: str = "",
         ledger_dir: str = "",
+        audit_report: str | None = None,
     ) -> Completion:
         # Called while the bare loop owns the project, after verification and
         # before invoking Git. Direct callers must hold project_owner too.
@@ -364,10 +365,17 @@ class Completion:
             "ledger_dir": ledger_dir,
             "observations": [{"stage": "verified", "timestamp": _now(), **_snapshot(project_dir)}],
         }
+        if audit_report is not None:
+            # Audit findings are private. Record the work without ticking a checklist.
+            if tasks or plan_path.name != "BUGS.md" or not audit_report.strip():
+                raise StateError("Invalid audit completion.")
+            data["tasks"] = [{"id": "", "text": "Fix bugs from audit"}]
+            data["audit_report"] = audit_report
         _validate(data)
         atomic_write_json(path, data)
         if candidate := display.candidate():
-            candidate.pending = (tasks, plan_path)
+            if audit_report is None:
+                candidate.pending = (tasks, plan_path)
             candidate.receipt_id = identity
         return cls(project_dir, path)
 

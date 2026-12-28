@@ -6,8 +6,10 @@ import enum
 import time
 from pathlib import Path
 
-from mcloop import formatting
+from mcloop import display, formatting
+from mcloop.acceptance import require_executed
 from mcloop.checks import run_autofix, run_checks
+from mcloop.completion import Completion
 from mcloop.formatting import format_elapsed as _format_elapsed
 from mcloop.git_ops import (
     _commit,
@@ -134,7 +136,7 @@ def _run_audit_fix_cycle(
             return AuditResult.deferred
         if round_result is None:
             # Session crashed or BUGS.md not produced
-            notify("Audit failed: session crashed or timed out.")
+            notify("Audit failed. Check the audit output for details.")
             return AuditResult.failed
         if not round_result:
             # No bugs found or fixed — no need for another round
@@ -173,6 +175,13 @@ def _run_single_audit_round(
     """
     if rate_state is None:
         rate_state = RateLimitState()
+    work = display.candidate()
+    checklist = project_dir / "BUGS.md"
+    documents = (
+        {p: p.read_bytes() if p.is_file() else None for p in (project_dir / "PLAN.md", checklist)}
+        if work
+        else {}
+    )
     bugs_path = project_dir / AUDIT_REPORT_FILE
     bugs_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -329,12 +338,18 @@ def _run_single_audit_round(
             break
 
         run_autofix(project_dir)
+        tree = work.candidate_tree() if work else None
         pre_check_status = _worktree_status(project_dir)
         check_result = run_checks(project_dir)
+        if work:
+            check_result = require_executed(check_result)
+            if check_result.command == "(none)":
+                print(formatting.error_msg(check_result.output), flush=True)
+                return None
         if check_result.passed:
             post = set(_worktree_status(project_dir).splitlines())
             pre = set(pre_check_status.splitlines()) if pre_check_status else set()
-            if post != pre:
+            if post != pre or (work and work.candidate_tree() != tree):
                 print(
                     formatting.error_msg(
                         f"Bug-fix: checker introduced uncommitted changes"
@@ -345,6 +360,9 @@ def _run_single_audit_round(
                 continue
             # Post-fix review: verify changes don't introduce new bugs
             diff = _get_diff(project_dir)
+            if work and not diff:
+                print(formatting.error_msg("No audit diff to review."), flush=True)
+                return None
             if diff:
                 print(
                     formatting.system_msg("Post-fix review..."),
@@ -371,6 +389,12 @@ def _run_single_audit_round(
                     raise _AuditDeferred("post-fix-review")
                 review_result = _review_outcome.result
                 _review_el = _format_elapsed(time.monotonic() - _review_start)
+                if work and not review_result.success:
+                    print(
+                        formatting.error_msg("Post-fix review failed. Audit fix withheld."),
+                        flush=True,
+                    )
+                    return None
                 if review_result.success:
                     found, desc = review_found_problems(
                         review_result.output,
@@ -385,6 +409,16 @@ def _run_single_audit_round(
                         bugs_content = bugs_content + "\n\n## Post-fix review problems\n" + desc
                         bugs_path.write_text(bugs_content)
                         continue
+                    if work and review_result.output.strip().splitlines() != [
+                        "--- REVIEW RESULT ---",
+                        "NO_PROBLEMS",
+                        "--- END REVIEW ---",
+                    ]:
+                        print(
+                            formatting.error_msg("Missing post-fix approval. Audit fix withheld."),
+                            flush=True,
+                        )
+                        return None
                     print(
                         formatting.system_msg(
                             f"Post-fix review: no new bugs introduced [{_review_el}]"
@@ -393,7 +427,39 @@ def _run_single_audit_round(
                     )
 
             try:
-                _commit(project_dir, "Fix bugs from audit")
+                if work:
+                    if work.candidate_tree() != tree or any(
+                        p.is_symlink() or (p.read_bytes() if p.is_file() else None) != original
+                        for p, original in documents.items()
+                    ):
+                        raise RuntimeError(
+                            "Audit files changed during review or a checklist was edited."
+                        )
+                    receipt = Completion.begin(
+                        project_dir,
+                        checklist,
+                        [],
+                        command=check_result.command,
+                        output=check_result.output,
+                        baseline=work.base,
+                        audit_report=bugs_content,
+                    )
+                    revision = work.complete(
+                        "Fix bugs from audit", [], checklist, verified_tree=tree
+                    )
+                    receipt.advance(
+                        "commit_returned",
+                        commit_hash=revision,
+                        verified_tree=tree,
+                        review=review_result.output,
+                        origin="audit",
+                    )
+                    receipt.advance("plan_updated", plan_after=checklist.read_text())
+                    receipt.advance("settled", ledger="bug audit")
+                else:
+                    _commit(project_dir, "Fix bugs from audit")
+            except display.PublicationPaused:
+                raise
             except RuntimeError as exc:
                 print(
                     formatting.error_msg(str(exc)),

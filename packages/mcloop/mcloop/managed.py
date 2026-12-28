@@ -454,8 +454,16 @@ class Candidate:
         from mcloop.git_ops import _stage_safe
 
         self.check_base()
+        # Discard staging decisions from tools in the private checkout.
         command(self.path, "read-tree", "HEAD")
-        _stage_safe(self.path, label="manual fix")
+        _stage_safe(self.path, label="verified task")
+        if (
+            (self.path / "BUGS.md").is_file()
+            and (self.path / "BUGS.md").read_bytes() == b"## Bugs\n\n"
+            and git(self.path, "ls-files", "--", "BUGS.md")
+            and not git(self.path, "ls-tree", "HEAD", "--", "BUGS.md")
+        ):
+            command(self.path, "restore", "--staged", "--", "BUGS.md")
         return git(self.path, "write-tree")
 
     def adopt(self):
@@ -600,9 +608,9 @@ class Candidate:
         patch += b"".join(r["patch"] for r in self.manual.values() if r["kind"] == "edit")
         return patch
 
-    def complete(self, message, tasks, plan, *, reason="verified task"):
+    def complete(self, message, tasks, plan, *, reason="verified task", verified_tree=None):
         from mcloop._planfile_compat import check_off
-        from mcloop.git_ops import _sanitize_commit_msg, _stage_safe
+        from mcloop.git_ops import _sanitize_commit_msg
 
         self.check_review()
         self.check_base()
@@ -612,15 +620,9 @@ class Candidate:
             self.ticked[id(task)] = task
         if before is not None:
             self.transition(before, [task.task_id for task in tasks], "complete", reason)
-        # Discard staging decisions from tools in the private checkout.
-        command(self.path, "read-tree", "HEAD")
-        _stage_safe(self.path, label="verified task")
-        if (
-            (self.path / "BUGS.md").read_bytes() == b"## Bugs\n\n"
-            and git(self.path, "ls-files", "--", "BUGS.md")
-            and not git(self.path, "ls-tree", "HEAD", "--", "BUGS.md")
-        ):
-            command(self.path, "restore", "--staged", "--", "BUGS.md")
+        staged = self.candidate_tree()
+        if verified_tree and staged != verified_tree:
+            raise RuntimeError("Audit files changed after verification.")
         names = set(
             git(self.path, "diff", "--cached", "--no-renames", "--name-only", "-z").split("\0")
         ) - {""}
@@ -631,6 +633,8 @@ class Candidate:
             raise ValueError("Verification changed files outside the selected fix.")
         command(self.path, "commit", "-q", "-m", _sanitize_commit_msg(message))
         revision = git(self.path, "rev-parse", "HEAD")
+        if verified_tree and git(self.path, "rev-parse", "HEAD^{tree}") != verified_tree:
+            raise RuntimeError("Audit commit differs from verified files.")
         if git(self.path, "rev-parse", "HEAD^") != self.base:
             raise RuntimeError("Unexpected commit in the private checkout.")
         command(

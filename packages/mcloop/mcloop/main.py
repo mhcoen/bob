@@ -3892,11 +3892,10 @@ def run_loop(
                         flush=True,
                     )
                     notify(
-                        "Run ended: audit session failed (crashed, timed out,"
-                        " or audit report not produced). Completion skipped.",
+                        "Run ended: audit session failed. See the audit output for details.",
                         level="error",
                     )
-                    terminal_failure = "Audit failed: session crashed or audit report not produced"
+                    terminal_failure = "Audit failed. See the audit output for details."
                 elif audit_result == AuditResult.deferred:
                     # A rate/session limit is transient and orthogonal to
                     # whether the code passed audit. Deferred is inconclusive,

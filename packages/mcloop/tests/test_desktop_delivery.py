@@ -773,3 +773,87 @@ def test_publication_waits_for_worker_exit(tmp_path):
         assert desktop.status(tmp_path)["state"] in desktop.ACTIVE
         assert desktop.load(tmp_path / "state") == run
     assert desktop.status(tmp_path)["state"] == "publication"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "push",
+        "failed checks",
+        "no checks",
+        "failed review",
+        "incomplete review",
+        "changed",
+        "plan",
+    ],
+)
+def test_desktop_audit_delivery(history, monkeypatch, case):
+    from mcloop import audit
+
+    root, remote, _, session = history
+    session.folder = root.parent
+    plan = root / "PLAN.md"
+    plan.write_text(canonical_plan_text("# Plan\n\n- [x] Done\n"))
+    original = plan.read_bytes()
+    if case != "no checks":
+        (root / "mcloop.json").write_text('{"checks":["grep -qx fixed task"]}')
+        command(root, "add", "mcloop.json")
+    command(root, "add", "PLAN.md")
+    command(root, "commit", "-qm", "Finished plan")
+    base = managed.git(root, "rev-parse", "HEAD")
+    upstream = managed.git(remote, "rev-parse", "main")
+    session.run.update(id="audit", before=base, branch="main", documents=[], push=case == "push")
+    with Candidate(session, root) as work:
+        session.candidate = work
+        monkeypatch.setattr(display, "operator", session)
+        report = work.path / audit.AUDIT_REPORT_FILE
+        report.write_text("Bug report")
+        monkeypatch.setattr(audit, "bugs_md_has_bugs", lambda _: True)
+        monkeypatch.setattr(audit, "parse_bugs_md", lambda _: [])
+        monkeypatch.setattr(audit, "run_autofix", lambda _: None)
+
+        def review(project, logs, report_text, diff, **kwargs):
+            assert "regression.py" in diff and "+fixed" in diff
+
+        monkeypatch.setattr(audit, "run_post_fix_review", review)
+
+        def session_result(fn, *, context, **kwargs):
+            if context == "bug-fix":
+                (work.path / "task").write_text("broken" if case == "failed checks" else "fixed")
+                (work.path / "regression.py").write_text("assert True")
+                if case == "plan":
+                    (work.path / "PLAN.md").write_text("changed")
+            else:
+                assert context == "post-fix-review"
+                fn("codex")
+                if case == "changed":
+                    (work.path / "task").write_text("unverified")
+            output = "--- REVIEW RESULT ---\nNO_PROBLEMS\n--- END REVIEW ---"
+            result = SimpleNamespace(
+                success=context == "bug-fix" or case != "failed review",
+                output="" if case == "incomplete review" else output,
+            )
+            return SimpleNamespace(status="ok", result=result)
+
+        monkeypatch.setattr(audit, "run_session_with_fallover", session_result)
+        outcome = audit._run_single_audit_round(work.path, work.path / "logs")
+        assert plan.read_bytes() == original
+        expected = managed.git(root, "rev-parse", "HEAD") if case == "push" else upstream
+        assert managed.git(remote, "rev-parse", "main") == expected
+        assert not session.run.get("install")
+        if case not in ("ok", "push"):
+            assert outcome is None and report.exists()
+            assert managed.git(root, "rev-parse", "HEAD") == base
+            return
+        assert outcome is True and not report.exists()
+        assert (root / "task").read_text() == "fixed"
+        assert (root / "regression.py").exists()
+        (receipt,) = (root / ".mcloop/completions").glob("*.json")
+        data = read_json_object(receipt)
+        assert data["stage"] == "settled" and data["baseline"] == base
+        assert data["check_command"] == "grep -qx fixed task"
+        assert data["observations"][1]["verified_tree"] == managed.git(
+            root, "rev-parse", "HEAD^{tree}"
+        )
+        assert data["observations"][1]["commit_hash"] == managed.git(root, "rev-parse", "HEAD")
