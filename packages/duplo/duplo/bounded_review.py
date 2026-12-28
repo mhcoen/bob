@@ -196,14 +196,33 @@ def apply_patch(design, patch, requirements):
     return result
 
 
+def _section_aliases(design, sections):
+    """Map display labels and unambiguous standalone headings to review sections."""
+    aliases = {section.replace("_", " "): section for section in sections}
+    owners = {}
+    for section in sections:
+        text = design.get(section)
+        if not isinstance(text, str):
+            continue
+        for line in text.splitlines():
+            heading = line.strip().lstrip("#").strip().split(" (", 1)[0]
+            if heading and (line.startswith("#") or heading.isupper()):
+                owners.setdefault(heading.casefold(), set()).add(section)
+    for heading, parents in owners.items():
+        if len(parents) == 1 and not re.fullmatch(r"d-[0-9]+", heading):
+            aliases.setdefault(heading, next(iter(parents)))
+    return aliases
+
+
 def validate_findings(value, design, previous=()):
     from duplo.software_design import SECTIONS, SoftwareDesignError
 
     if set(value) != {"findings"} or not isinstance(value["findings"], list):
         raise SoftwareDesignError("Review requires a findings list.")
     targets = set(SECTIONS) | {"assumptions", "coverage", "open_questions"}
+    aliases = _section_aliases(design, targets)
     targets.update(d["id"] for d in design["decisions"])
-    findings = value["findings"]
+    findings = copy.deepcopy(value["findings"])
     seen = set()
     for finding in findings:
         if not isinstance(finding, dict) or set(finding) != {
@@ -228,9 +247,17 @@ def validate_findings(value, design, previous=()):
         if (
             not isinstance(finding["targets"], list)
             or not finding["targets"]
-            or any(not isinstance(t, str) or t not in targets for t in finding["targets"])
+            or any(not isinstance(t, str) for t in finding["targets"])
         ):
             raise SoftwareDesignError("Finding names an unknown design target.")
+        resolved = []
+        for target in finding["targets"]:
+            key = target if target in targets else aliases.get(target.strip().casefold())
+            if key not in targets:
+                raise SoftwareDesignError(f"Finding names an unknown design target: {target[:80]}")
+            if key not in resolved:
+                resolved.append(key)
+        finding["targets"] = resolved
     # Earlier findings remain available for adjudication even when omitted on follow-up.
     merged = {f["id"]: dict(f) for f in previous}
     for finding in findings:
@@ -286,7 +313,9 @@ def adjudicate(value, findings, previous=()):
 
 REVIEW = """Review the engineering design against its requirements. Return only an object
 with findings: a list of objects with id (stable F001-style string), targets (section
-names or decision IDs), blocking (boolean), problem, and basis. Give a concrete
+keys or decision IDs), blocking (boolean), problem, and basis. Use only purpose,
+architecture, data_lifecycle, failure_behavior, evolution, verification, assumptions,
+coverage, open_questions or an exact decision ID as a target. Give a concrete
 failure scenario, contradiction, or unmet requirement as the basis. Avoid speculative
 objections without a consequence. An empty list is permitted. On follow-up, inspect
 changed contracts and dependent behavior. Reuse existing IDs only for the same

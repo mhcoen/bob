@@ -272,3 +272,21 @@ def test_numbered_detail_is_preserved_for_review_only_when_all_features_are_cove
     detail["decision_ids"] = ["D-999"]
     with pytest.raises(sd.SoftwareDesignError, match="Unknown decision"):
         br.prepare_author_design(raw, ["Dictation"], "R-001")
+
+
+def test_finding_subheadings_resolve_only_when_unique():
+    design = sample_design()
+    design["architecture"] = "INPUT RULES (contract)\nRead a line.\n## Playback"
+    finding = dict(id="F001", targets=["D-001", "Input rules", "Playback", "Failure behavior"],
+                   blocking=True, problem="Ambiguous input", basis="Empty input")
+    raw = {"findings": [finding]}
+    checked = br.validate_findings(raw, design)
+    assert checked[0]["targets"] == ["D-001", "architecture", "failure_behavior"]
+    assert finding["targets"][1] == "Input rules"
+    design["verification"] = "INPUT RULES"
+    with pytest.raises(sd.SoftwareDesignError, match="unknown design target"):
+        br.validate_findings(raw, design)
+    finding["targets"] = ["D-404"]
+    design["verification"] = "D-404"
+    with pytest.raises(sd.SoftwareDesignError, match="unknown design target"):
+        br.validate_findings(raw, design)
