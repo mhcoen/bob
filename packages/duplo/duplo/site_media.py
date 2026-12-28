@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from hashlib import sha256
 import io
+import math
+import subprocess
 from pathlib import Path
 import re
 import shutil
@@ -25,7 +27,7 @@ DECOR = re.compile(
 )
 MAX_PICTURES = 12
 MAX_VIDEOS = 2
-MAX_FRAMES = 8
+VIDEO_SHEETS = 10
 MAX_IMAGE_TRIES = 16
 IMAGE_LIMIT = 8 * MIB
 VIDEO_LIMIT = 32 * MIB
@@ -62,6 +64,67 @@ def normalize(raw):
     return out.getvalue(), flat.width, flat.height
 
 
+def timeline(clip, folder, slots):
+    """Sample the full clip, packing consecutive frames into bounded contact sheets."""
+    from PIL import Image
+
+    inputs = [
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        "mov,matroska,webm",
+    ]
+    duration = float(
+        subprocess.check_output(
+            ["ffprobe", *inputs, "-show_entries", "format=duration", "-of", "csv=p=0", str(clip)],
+            timeout=10,
+            stderr=subprocess.DEVNULL,
+        )
+    )
+    if not 0 < duration <= 3600:
+        raise ValueError("Unsupported duration")
+    # About one frame per second. For longer clips spread the budget over the whole timeline.
+    count = min(slots * 9, math.ceil(duration))
+    side = math.ceil(math.sqrt(count / slots))
+    size = 1599 // side
+    folder.mkdir()
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            *inputs,
+            "-i",
+            str(clip),
+            "-an",
+            "-sn",
+            "-vf",
+            f"fps={count / duration:.10f},scale=w='min(iw,{size})':h='min(ih,{size})':force_original_aspect_ratio=decrease",
+            "-frames:v",
+            str(count),
+            str(folder / "%03d.png"),
+        ],
+        timeout=45,
+        check=True,
+        stderr=subprocess.DEVNULL,
+    )
+    paths = sorted(folder.glob("*.png"))
+    if len(paths) < max(1, count - 1):
+        raise ValueError("Incomplete timeline")
+    for offset in range(0, len(paths), side * side):
+        batch = paths[offset : offset + side * side]
+        with Image.open(batch[0]) as first:
+            w, h = first.size
+        sheet = Image.new("RGB", ((w + 4) * side - 4, (h + 4) * side - 4), "#777777")
+        for i, path in enumerate(batch):
+            with Image.open(path) as frame:
+                sheet.paste(frame, ((i % side) * (w + 4), (i // side) * (h + 4)))
+        out = io.BytesIO()
+        sheet.save(out, "PNG")
+        yield out.getvalue(), len(batch)
+
+
 def collect(net, found, store, note):
     """Fetch and store pictures for *found*, a list of (page url, html).
 
@@ -69,7 +132,7 @@ def collect(net, found, store, note):
     """
     pictures, seen, marks = [], set(), set()
 
-    def keep(raw, url, page, kind):
+    def keep(raw, url, page, kind, frames=0):
         if len(pictures) >= MAX_PICTURES:
             return
         try:
@@ -77,7 +140,7 @@ def collect(net, found, store, note):
         except Exception:  # Pillow raises many types for hostile or broken files.
             return
         mark = sha256(data).hexdigest()
-        if mark in marks:
+        if not frames and mark in marks:
             return
         marks.add(mark)
         name = f"picture-{len(pictures)}.jpg"
@@ -93,6 +156,7 @@ def collect(net, found, store, note):
                 height=height,
                 bytes=len(data),
                 hash=mark,
+                **({"frames": frames} if frames else {}),
             )
         )
 
@@ -135,13 +199,11 @@ def collect(net, found, store, note):
         folder = Path(f"frames-{index}")
         try:
             clip.write_bytes(reply.body)
-            result = video_extractor.extract_scene_frames(clip, folder, max_frames=24)
-            frames = video_extractor.deduplicate_frames(result.frames) if result.frames else []
-            if not frames:
-                note(final, "No frames could be taken from this video")
-            step = max(1, -(-len(frames) // MAX_FRAMES))
-            for frame in frames[::step][:MAX_FRAMES]:
-                keep(frame.read_bytes(), final, page, "frame")
+            slots = VIDEO_SHEETS // min(len(set(videos)), MAX_VIDEOS)
+            for sheet, count in timeline(clip, folder, slots):
+                keep(sheet, final, page, "frame", count)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            note(final, "Could not sample the full video timeline")
         finally:
             clip.unlink(missing_ok=True)
             shutil.rmtree(folder, ignore_errors=True)
