@@ -187,7 +187,7 @@ def _map_one(
     name = p.name
 
     # A changed test file maps to itself when it still exists.
-    if p.suffix == ".py" and name.startswith("test_"):
+    if p.suffix == ".py" and (name.startswith("test_") or name.endswith("_test.py")):
         if (project_dir / p).is_file():
             return {_rel(project_dir / p, project_dir)}, "", ""
         return set(), "changed test file does not exist", ""
@@ -207,6 +207,10 @@ def _map_one(
             return set(), f"package/dunder module ({name}); no name-based mapping", ""
         tests_dirs = _candidate_tests_dirs(p, project_dir)
         files: set[str] = set()
+        for filename in (f"test_{stem}.py", f"{stem}_test.py"):
+            sibling = project_dir / p.parent / filename
+            if sibling.is_file() and not sibling.is_symlink():
+                files.add(_rel(sibling, project_dir))
         for tests_dir in tests_dirs:
             files |= _concrete_test_files(stem, tests_dir, project_dir)
         if files:

@@ -701,7 +701,7 @@ def _detect_commands(
     )
     suites = []
     if not configured:
-        for directory in (project_dir, project_dir / "tests"):
+        for directory in (project_dir, project_dir / "tests", project_dir / "scripts"):
             if not directory.is_dir() or directory.is_symlink():
                 continue
             suites.extend(

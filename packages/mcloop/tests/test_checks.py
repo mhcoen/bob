@@ -1066,3 +1066,19 @@ def test_detect_python_suites_without_pyproject(tmp_path):
         "import unittest\nclass Sample(unittest.TestCase):\n    def test_math(self): pass\n"
     )
     assert run_checks(tmp_path).passed
+
+
+def test_scoped_check_runs_sibling_unittest_for_script(tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "setup_app.py").write_text("VALUE = 5\n")
+    test = scripts / "test_setup_app.py"
+    test.write_text(
+        "import unittest, setup_app\nclass TestSetup(unittest.TestCase):\n"
+        "    def test_value(self): self.assertEqual(5, setup_app.VALUE)\n"
+    )
+    changed = ["scripts/setup_app.py"]
+    result = run_checks(tmp_path, changed_files=changed)
+    assert result.passed and "Ran 1 test" in result.output
+    (scripts / "setup_app.py").write_text("VALUE = 12\n")
+    assert not run_checks(tmp_path, changed_files=changed).passed
