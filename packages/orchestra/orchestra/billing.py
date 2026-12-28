@@ -16,6 +16,17 @@ PROVIDERS = {"claude": "anthropic", "codex": "openai"}
 _run_provider: str | None = None
 
 
+# Set by the trusted worker bootstrap only. Never read from project settings or PATH.
+_desktop_launcher: str | None = None
+
+
+def use_desktop_launcher(script: str) -> None:
+    global _desktop_launcher
+    if not os.path.isabs(script) or not os.path.isfile(script):
+        raise ValueError("Desktop subscription launcher is unavailable.")
+    _desktop_launcher = script
+
+
 class BillingError(ValueError):
     """Stop before dispatch when the selected route cannot be honored."""
 
@@ -93,6 +104,10 @@ def credential(*keys: str) -> str:
 
 def client_command(cmd: list[str], env: dict[str, str]) -> list[str]:
     """Keep native Codex on OpenAI and pin subscription calls to ChatGPT."""
+    if _desktop_launcher and os.path.basename(cmd[0]) == "claude":
+        if any(env.get(k) for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")):
+            raise BillingError("Desktop review requires a native subscription.")
+        return [sys.executable, "-IB", _desktop_launcher, "--review", *cmd[1:]]
     if os.path.basename(cmd[0]) != "codex":
         return cmd
     options = ["-c", 'model_provider="openai"']
@@ -152,7 +167,7 @@ def verify_login(cli: str, env: dict[str, str], cwd: str | os.PathLike[str] | No
     if cli == "codex":
         args = ["codex", "login", "status"]
     else:
-        args = ["claude", "auth", "status", "--json"]
+        args = client_command(["claude", "auth", "status", "--json"], env)
     try:
         result = subprocess.run(
             args,

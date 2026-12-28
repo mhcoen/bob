@@ -527,6 +527,7 @@ def start(
     provider_policy: Path | None = None,
     provider_usage: str = "",
     accounts: dict | None = None,
+    desktop_launcher: str | None = None,
 ) -> dict:
     if packet.get("token") != preview["token"] or packet.get("confirm") is not True:
         raise ValueError("The checkout or run changed. Review the launch again.")
@@ -587,6 +588,8 @@ def start(
             or not set(selected) <= {x["id"] for x in fix_options(root)}
         ):
             raise ValueError("Select the changes to verify again.")
+    if desktop_launcher and client != "codex":
+        raise ValueError("Choose Codex for this desktop run.")
     folder.mkdir(mode=0o700, exist_ok=True)
     with (folder / "lease").open("a") as lease:
         try:
@@ -694,6 +697,7 @@ def start(
                     str(folder),
                     run["id"],
                     str(lease.fileno()),
+                    *([desktop_launcher] if desktop_launcher else []),
                 ],
                 cwd=root,
                 env=env,

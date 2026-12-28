@@ -90,6 +90,9 @@ import json,sys,runpy,pathlib,re
 folder=pathlib.Path(sys.argv[1])
 run_id=sys.argv[2]
 try:
+    if len(sys.argv) == 5:
+        from orchestra import billing
+        billing.use_desktop_launcher(sys.argv.pop())
     runpy.run_module('mcloop.desktop',run_name='__main__',alter_sys=True)
 except Exception as error:
     detail='Worker did not start. Check the installed engine and its dependencies.'

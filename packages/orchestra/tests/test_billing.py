@@ -220,3 +220,21 @@ def test_paused_provider_starts_no_client(monkeypatch, tmp_path):
     with pytest.raises(billing.BillingError):
         billing.check_endpoint("https://openrouter.ai/api/v1", "openai/gpt-6")
     assert not started
+
+
+def test_desktop_review_checks_same_login_and_keeps_codex_native(monkeypatch, tmp_path):
+    monkeypatch.setattr(billing, "_desktop_launcher", None)
+    script = tmp_path / "launcher.py"
+    script.touch()
+    billing.use_desktop_launcher(str(script))
+    checked = Mock(return_value=subprocess.CompletedProcess([], 0, json.dumps(dict(
+        loggedIn=True, authMethod="claude.ai", apiProvider="firstParty", subscriptionType="max"
+    )), ""))
+    monkeypatch.setattr(subprocess, "run", checked)
+    billing.verify_login("claude", {})
+    prefix = [sys.executable, "-IB", str(script), "--review"]
+    assert checked.call_args.args[0] == prefix + ["auth", "status", "--json"]
+    assert billing.client_command(["claude", "-p"], {}) == prefix + ["-p"]
+    assert billing.client_command(["codex", "exec"], {})[0] == "codex"
+    with pytest.raises(billing.BillingError):
+        billing.client_command(["claude", "-p"], {"ANTHROPIC_API_KEY": "dummy"})

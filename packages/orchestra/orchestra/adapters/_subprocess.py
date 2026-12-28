@@ -462,6 +462,9 @@ def apply_provider_env(
 def base_session_env(config: dict[str, Any], cli: str, task_label: str = "") -> dict[str, str]:
     """Select at most one native credential from an explicit user decision."""
     env = {k: os.environ[k] for k in PASSTHROUGH_VARS if k in os.environ}
+    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+        if key in env and not os.path.isabs(env[key]):
+            del env[key]  # Never resolve account folders relative to the project.
     if task_label:
         env["MCLOOP_TASK_LABEL"] = task_label
     if cli not in billing.PROVIDERS:
