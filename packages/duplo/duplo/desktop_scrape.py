@@ -126,7 +126,7 @@ def parse_page(url, response, level):
     ), html
 
 
-def crawl(settings, stop, emit, **network_args):
+def crawl(settings, stop, emit, store=None, **network_args):
     cfg = options(settings)
     if cfg["mode"] == "none":
         raise ValueError("Links do not require the reader.")
@@ -142,6 +142,8 @@ def crawl(settings, stop, emit, **network_args):
     pages = []
     issues = []
     sampled_anonymous = set()
+    found = []
+    pictures = []
     size = 0
     reason = ""
 
@@ -187,6 +189,7 @@ def crawl(settings, stop, emit, **network_args):
                 seen.add(final)
                 read.add(final)
                 page, html = parse_page(final, reply, level)
+                found.append((final, html))
                 size += len(encoded(page)) + 1
                 if size > LIMIT:
                     raise Halt("4 MiB snapshot limit")
@@ -241,6 +244,22 @@ def crawl(settings, stop, emit, **network_args):
                 issue(url, "Invalid page or address", "failed")
     except Halt as exc:
         reason = str(exc)
+    if cfg.get("media") and store and pages and reason != "Stopped" and not stop():
+        from . import site_media
+
+        # Media has its own allowance on top of the pages'.
+        net.remaining += 40
+        net.deadline += 600
+        net.cap += 64 << 20
+
+        def note(url, detail):
+            if len(issues) < 80:
+                issues.append(dict(url=url[:1024], reason=detail))
+
+        try:
+            pictures = site_media.collect(net, found, store, note)
+        except Halt as exc:
+            reason = reason or str(exc)
     report.update(bytes=net.received, remaining=len(frontier))
     if reason == "Stopped" or stop():
         return dict(state="stopped", progress=report)
@@ -260,6 +279,7 @@ def crawl(settings, stop, emit, **network_args):
         reason=reason,
         origin=scope,
         extractor=1,
+        **(dict(pictures=pictures) if cfg.get("media") else {}),
     )
 
 
@@ -319,15 +339,15 @@ def selftest():
     )
 
 
-def timed_request(url, check, account):
-    signal.setitimer(signal.ITIMER_REAL, 15)
+def timed_request(url, check, account, limit=None):
+    signal.setitimer(signal.ITIMER_REAL, 120 if limit else 15)
     try:
-        return direct(url, check, account)
+        return direct(url, check, account, **(dict(limit=limit) if limit else {}))
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
 
 
-def run(packet, stop, emit):
+def run(packet, stop, emit, store=None):
     from mcloop import worker_identity
 
     op = packet["operation"]
@@ -346,7 +366,7 @@ def run(packet, stop, emit):
         cfg = options(packet["settings"])
     except ValueError:
         return dict(state="failed", reason="Address or website settings refused.", refused=True)
-    return crawl(cfg, stop, emit, request=timed_request)
+    return crawl(cfg, stop, emit, store=store, request=timed_request)
 
 
 def worker():
@@ -360,6 +380,14 @@ def worker():
             os.fsync(stream.fileno())
         file.replace(name)
 
+    def store(name, data):
+        file = Path(name + ".tmp")
+        with file.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        file.replace(name)
+
     def timeout(*_):
         raise Halt("Request timed out")
 
@@ -369,7 +397,7 @@ def worker():
         if len(raw) > 16384:
             raise ValueError("Request too large")
         packet = json.loads(raw)
-        result = run(packet, Path("stop").exists, lambda p: write("progress", p))
+        result = run(packet, Path("stop").exists, lambda p: write("progress", p), store)
     except ReaderUnavailable:
         result = dict(
             state="failed",

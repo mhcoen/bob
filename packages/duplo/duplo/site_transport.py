@@ -77,7 +77,7 @@ def connect(host, port, timeout):
     raise Denied("Direct connection failed. Proxies are disabled.")
 
 
-def direct(url, check, account):
+def direct(url, check, account, limit=2 * MIB):
     u = urlsplit(clean(url))
     tls = u.scheme == "https"
     port = 443 if tls else 80
@@ -115,10 +115,10 @@ def direct(url, check, account):
                 if not part:
                     break
                 transferred += len(part)
-                value = decoder.decompress(part, 2 * MIB + 1 - len(result)) if decoder else part
+                value = decoder.decompress(part, limit + 1 - len(result)) if decoder else part
                 account(len(part), len(value))
                 result.extend(value)
-                if max(transferred, len(result)) > 2 * MIB:
+                if max(transferred, len(result)) > limit:
                     raise Denied("Response too large")
             if reply.length or (decoder and (not decoder.eof or decoder.unused_data)):
                 raise Denied("Incomplete response")
@@ -140,6 +140,7 @@ class Network:
         self.last = None
         self.robots = {}
         self.received = self.decoded = 0
+        self.cap = 20 * MIB
 
     def check(self):
         if self.stop():
@@ -150,10 +151,10 @@ class Network:
     def account(self, raw, decoded):
         self.received += raw
         self.decoded += decoded
-        if max(self.received, self.decoded) > 20 * MIB:
-            raise Halt("20 MiB transfer limit")
+        if max(self.received, self.decoded) > self.cap:
+            raise Halt(f"{self.cap // MIB} MiB transfer limit")
 
-    def get(self, url, on_attempt=None):
+    def get(self, url, on_attempt=None, **extra):
         self.check()
         if self.remaining <= 0:
             raise Halt("Request limit")
@@ -168,7 +169,7 @@ class Network:
         self.last = self.clock()
         self.event(url, self)
         try:
-            reply = self.request(url, self.check, self.account)
+            reply = self.request(url, self.check, self.account, **extra)
         except (OSError, http.client.HTTPException, ValueError, zlib.error) as exc:
             raise Denied("Direct request failed or address was blocked") from exc
         if reply.status == 429 or reply.status == 503:
@@ -217,10 +218,10 @@ class Network:
             self.delay = delay
             self.event(url, self)  # Publish the new wait before starting it.
 
-    def page(self, url, seed, on_attempt=None):
+    def page(self, url, seed, on_attempt=None, **extra):
         for hop in range(6):
             self.policy(url)
-            reply = self.get(url, on_attempt if hop == 0 else None)
+            reply = self.get(url, on_attempt if hop == 0 else None, **extra)
             if reply.status not in REDIRECT:
                 if not 200 <= reply.status < 300:
                     raise Denied(f"HTTP {reply.status}")

@@ -94,7 +94,12 @@ def clean(value):
 
 
 def options(obj):
-    if not isinstance(obj, dict) or set(obj) != {"url", "mode", "role", "pages", "depth"}:
+    if (
+        not isinstance(obj, dict)
+        or set(obj) - {"media"} != {"url", "mode", "role", "pages", "depth"}
+        or type(obj.get("media", False)) is not bool
+        or (obj.get("media") and obj["mode"] == "none")
+    ):
         raise ValueError("Choose website settings again.")
     pages, depth = obj["pages"], obj["depth"]
     if (
