@@ -548,3 +548,17 @@ def test_consecutive_tasks_continue_after_a_repaired_check_failure():
     assert plan.read_text().count("- [x]") == 3
     assert editor.call_count == 4
     assert [t.attempts for t in summary.call_args.kwargs["task_entries"]] == [1, 2, 1]
+
+
+def test_managed_missing_check_stops_before_editor():
+    root = _scratch_project("managed-check")
+    plan = _write_plan(root, "- [ ] Create the app and library targets\n")
+    with (
+        _loop_patches(root),
+        patch("mcloop.main.display.candidate"),
+        patch("mcloop.main.run_task") as editor,
+    ):
+        result = _run_one(plan)
+    editor.assert_not_called()
+    assert "No executable check" in result.detail
+    assert "- [ ]" in plan.read_text()

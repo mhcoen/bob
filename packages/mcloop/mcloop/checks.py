@@ -644,6 +644,8 @@ def run_checks(
         # cannot parse). Treat such a run as a failure so untested code
         # never commits on a vacuous green. Fail closed on the parser
         # sentinel. Non-pytest commands stay judged by exit code alone.
+        if parts[1:3] == ["-m", "unittest"] and re.search(r"(?m)^Ran 0 tests? in ", output):
+            return False, f"{output}\nNo unittest tests executed."
         if is_test_command(cmd):
             valid, reason = pytest_signal_verdict(result.stdout, result.stderr, result.returncode)
             if not valid:
@@ -689,24 +691,41 @@ def _detect_commands(
 
     # Built-in: Python (needs content inspection)
     pyproject = project_dir / "pyproject.toml"
-    has_mypy_section = False
-    if pyproject.exists():
-        toml_text = pyproject.read_text()
-        if "ruff" in toml_text:
-            commands.append("ruff check .")
-            commands.append("ruff format --check .")
-        if "pytest" in toml_text:
-            try:
-                commands.append(resolve_test_command(project_dir))
-            except NoTestRunnerAvailableError:
-                # Preserve legacy behavior when no fallback resolves:
-                # appending bare "pytest" lets the subsequent
-                # subprocess fail with a clear "command not found"
-                # rather than swallowing the project's intent here.
-                commands.append("pytest")
-        if "[tool.mypy]" in toml_text:
-            has_mypy_section = True
-    if has_mypy_section or (project_dir / "mypy.ini").exists():
+    toml_text = pyproject.read_text() if pyproject.exists() else ""
+    if "ruff" in toml_text:
+        commands.extend(["ruff check .", "ruff format --check ."])
+    configured = (
+        "pytest" in toml_text
+        or "test_command" in toml_text
+        or (project_dir / "pytest.ini").is_file()
+    )
+    suites = []
+    if not configured:
+        for directory in (project_dir, project_dir / "tests"):
+            if not directory.is_dir() or directory.is_symlink():
+                continue
+            suites.extend(
+                path
+                for path in directory.glob("*.py")
+                if not path.is_symlink()
+                and path.is_file()
+                and (path.name.startswith("test_") or path.name.endswith("_test.py"))
+            )
+    if suites and all(
+        re.search(r"(?m)^class .*\(.*TestCase", path.read_text(errors="replace"))
+        for path in suites
+    ):
+        for path in sorted(suites):
+            base = str(path.parent.relative_to(project_dir))
+            commands.append(
+                shlex.join(["python3", "-m", "unittest", "discover", "-s", base, "-p", path.name])
+            )
+    elif configured or suites:
+        try:
+            commands.append(resolve_test_command(project_dir))
+        except NoTestRunnerAvailableError:
+            commands.append("pytest")
+    if "[tool.mypy]" in toml_text or (project_dir / "mypy.ini").exists():
         commands.append("mypy .")
 
     # Built-in: Node (needs content inspection)
@@ -722,6 +741,19 @@ def _detect_commands(
         commands.append("swift build --disable-sandbox")
         if re.search(r"\.testTarget\s*\(", manifest.read_text()):
             commands.append("swift test")
+    else:
+        # App workspaces often keep their library targets one level down.
+        # Never search generated trees or follow links out of the checkout.
+        for child in sorted(project_dir.iterdir()):
+            if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
+                continue
+            package = child / "Package.swift"
+            if package.is_symlink() or not package.is_file():
+                continue
+            target = shlex.quote(child.name)
+            commands.append(f"swift build --disable-sandbox --package-path {target}")
+            if re.search(r"\.testTarget\s*\(", package.read_text()):
+                commands.append(f"swift test --package-path {target}")
 
     # Rust
     if (project_dir / "Cargo.toml").exists():

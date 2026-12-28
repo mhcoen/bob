@@ -2153,6 +2153,23 @@ def run_loop(
                 break
             continue
 
+        # A managed checkout has no interactive fallback. Check each task
+        # before launching even a batch editor, including after scaffolding.
+        if display.candidate():
+            project_checks = get_check_commands(project_dir)
+            if (
+                not project_checks
+                and not _is_readonly_task(task.text)
+                and not any(key == "accept" for key, _ in task.annotations)
+            ):
+                terminal_failure = (
+                    f"No executable check for {format_task_id(task)}{task.text}. "
+                    "Add [accept: command-exit: COMMAND] to the task or configure "
+                    "checks in mcloop.json. No editor was started for this task."
+                )
+                print(formatting.error_msg(terminal_failure), flush=True)
+                break
+
         # Check for [BATCH] on the parent task.
         # If the parent is marked [BATCH], collect all batchable
         # siblings and combine them into a single session.
@@ -3383,6 +3400,11 @@ def run_loop(
                     project_dir,
                     changed_files=changed_files,
                 )
+                if check_result.command == "(none)":
+                    last_error = check_result.output
+                    print(formatting.error_msg(last_error), flush=True)
+                    terminal_task_failure = True
+                    break
                 if not check_result.passed:
                     salvaged, patched = try_salvage_style_failures(
                         project_dir,

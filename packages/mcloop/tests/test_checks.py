@@ -1040,3 +1040,29 @@ def test_acceptance_failure_retains_stdout_after_verbose_stderr(tmp_path):
     assert not result.passed
     assert "FAILED test_model_activation" in _tail(result.output, 30)
     assert "build step" in _tail(result.output, 30)
+
+
+def test_nested_swift_package_checks_skip_links_and_build_trees(tmp_path):
+    package = tmp_path / "App Core"
+    package.mkdir()
+    (package / "Package.swift").write_text('.testTarget(name: "CoreTests")')
+    (tmp_path / ".build").mkdir()
+    (tmp_path / ".build/Package.swift").write_text("")
+    (tmp_path / "alias").symlink_to(package)
+    assert get_check_commands(tmp_path) == [
+        "swift build --disable-sandbox --package-path 'App Core'",
+        "swift test --package-path 'App Core'",
+    ]
+
+
+def test_detect_python_suites_without_pyproject(tmp_path):
+    suite = tmp_path / "tests" / "test_sample.py"
+    suite.parent.mkdir()
+    suite.write_text("def test_math(): assert 1 + 1 == 2\n")
+    assert "pytest" in get_check_commands(tmp_path)[0]
+    suite.write_text("import unittest\nclass Sample(unittest.TestCase):\n    pass\n")
+    assert not run_checks(tmp_path).passed
+    suite.write_text(
+        "import unittest\nclass Sample(unittest.TestCase):\n    def test_math(self): pass\n"
+    )
+    assert run_checks(tmp_path).passed
