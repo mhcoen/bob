@@ -137,7 +137,7 @@ from mcloop.lifecycle import (
     shutdown_lifecycle,
 )
 from mcloop.maintain import run_maintain
-from mcloop.notify import notify
+from mcloop.notify import collect_errors, notify, send_stop, stop_reason
 from mcloop.output import (
     _dry_run,
     _print_error_tail,
@@ -856,7 +856,7 @@ def _main() -> None:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
 
-    result = run_loop(
+    result = _run_cli_loop(
         checklist_path,
         max_retries=args.max_retries,
         cli=chain[0].cli,
@@ -874,6 +874,37 @@ def _main() -> None:
     )
     if not result.ok:
         sys.exit(1)
+
+
+def _select_alert_task(task: Task) -> None:
+    _lifecycle._current_task_id = task.task_id or ""
+    if display.operator:
+        display.operator.publish(activeTask=_lifecycle._current_task_id)
+
+
+def _run_cli_loop(checklist_path: Path, **options) -> RunStatus:
+    """Only report the terminal outcome, after retries and cleanup."""
+    from mcloop.ledger_pause import HardStop
+
+    root = str(checklist_path.resolve().parent)
+    token = collect_errors.set(True)
+    try:
+        result = run_loop(checklist_path, **options)
+    except HardStop:
+        raise
+    except (Exception, SystemExit) as exc:
+        if not isinstance(exc, SystemExit) or exc.code not in (None, 0, 130):
+            send_stop(
+                root, _lifecycle._current_task_id, stop_reason("failed", str(exc)), desktop=False
+            )
+        raise
+    finally:
+        collect_errors.reset(token)
+    if result.status == "failure":
+        send_stop(
+            root, _lifecycle._current_task_id, stop_reason("failed", result.detail), desktop=False
+        )
+    return result
 
 
 def _editor_context(ctx: SessionContext, label: str) -> str:
@@ -1845,6 +1876,7 @@ def run_loop(
         # A failed task is fatal: do not attempt other tasks.
         failed = _has_any_failed(bug_tasks) or _has_any_failed(plan_tasks)
         if failed:
+            _select_alert_task(failed)
             notify(
                 f"Fatal: previously failed task: {format_task_id(failed)}{failed.text}",
                 level="error",
@@ -1983,6 +2015,7 @@ def run_loop(
         if bug_only and task.stage != "Bugs":
             break
 
+        _select_alert_task(task)
         execution_event(
             project_dir,
             "task_selected",

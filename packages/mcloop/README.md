@@ -813,6 +813,15 @@ allowance on a task that cannot succeed:
 McLoop sends Telegram notifications for task completions, failures, rate limits,
 permission requests, and when all tasks are done.
 
+When a run ends in error, McLoop attempts one Telegram stop alert. It includes
+the host, project, available task ID and a short error category. Logs and
+review text stay local. Retries, manual stops and successful runs do not
+trigger this alert. Existing progress and warning messages are separate.
+Bob also detects unexpected worker exits while supervising the process or
+when it next checks the run. A standalone command killed before cleanup
+cannot send its own alert. Delivery is best effort. Set `MCLOOP_NOTIFY=0`
+before launching to disable notifications.
+
 **Tip:** Installing the [Telegram Desktop](https://desktop.telegram.org/)
 app alongside the mobile app is highly recommended. Both receive
 notifications simultaneously, so you can approve permission requests

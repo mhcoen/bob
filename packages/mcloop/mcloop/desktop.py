@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from . import review_guard, skipped_reviews, worker_identity
+from . import notify, review_guard, skipped_reviews, worker_identity
 
 VERSION = 2
 ACTIVE = ("starting", "running", "waiting")
@@ -157,6 +157,42 @@ def repair_preview(folder, root, previous):
     return result
 
 
+def _alert_stop(folder: Path, run: dict, *, background=False):
+    """One claim across the worker, its parent and later recovery polls."""
+    if not run.get("stopAlerts") or run.get("userStopped"):
+        return
+    reason = notify.stop_reason(run["state"], run.get("detail") or "")
+    if not reason or not re.fullmatch("[a-f0-9]{32}", run["id"]):
+        return
+    try:
+        if (folder / ("interrupt-" + run["id"])).exists():
+            return
+        # State is private to the controller. Never write into the project.
+        (folder / ("alert-" + run["id"])).touch(mode=0o600, exist_ok=False)
+    except OSError:
+        return
+
+    def send():
+        notify.send_stop(run["root"], run.get("activeTask", ""), reason, desktop=True)
+
+    if background:
+        threading.Thread(target=send, daemon=True).start()
+    else:
+        send()
+
+
+def _reap(proc, folder, run_id):
+    proc.wait()
+    # A killed worker cannot publish a final state. Reuse lease-based recovery.
+    try:
+        current = load(folder / "state")
+        if current.get("id") == run_id and current.get("state") in ACTIVE:
+            status(folder)
+    except (OSError, ValueError):
+        # The project may already have been removed.
+        pass
+
+
 def status(folder: Path) -> dict:
     data = load(folder / "state")
     if not data:
@@ -195,6 +231,7 @@ def status(folder: Path) -> dict:
         data = dict(
             data, detail="Interrupted by request. Inspect the unfinished work before resuming."
         )
+    _alert_stop(folder, data, background=True)
     if data["state"] in ("adopted", "verified") and data.get("snapshot"):
         try:
             unchanged = fingerprint(Path(data["root"]), "")["token"] == data["snapshot"]
@@ -314,7 +351,14 @@ def changes(root: Path, revision: str = "") -> str:
     if revision:
         if not re.fullmatch(r"[0-9a-f]{7,40}", revision):
             raise ValueError("Choose a recorded commit.")
-        args = ("show", "--format=short", "--no-ext-diff", "--no-textconv", revision, "--")
+        args: tuple[str, ...] = (
+            "show",
+            "--format=short",
+            "--no-ext-diff",
+            "--no-textconv",
+            revision,
+            "--",
+        )
     else:
         args = ("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--")
     diff = git(root, *args)
@@ -703,7 +747,7 @@ def start(
         and packet.get("includeDocuments") is not True
     ):
         raise ValueError("Review the changed project documents before including them.")
-    selected = []
+    selected: list[str] | None = []
     if mode == "adopt":
         task = tick or load(folder / "manual-task")
         if tick and (packet.get("revalidate") != tick["digest"] or push):
@@ -799,6 +843,8 @@ def start(
             token=preview["token"],
             root=str(root),
             state="starting",
+            stopAlerts=os.environ.get("MCLOOP_NOTIFY") != "0",
+            activeTask=task.get("taskID", "") if mode == "adopt" else "",
             started=now,
             mode=mode,
             client=client,
@@ -864,8 +910,9 @@ def start(
         except OSError:
             run.update(state="failed", detail="Could not launch the installed Bob engine.")
             store(folder / "state", run)
+            _alert_stop(folder, run, background=True)
             raise
-        threading.Thread(target=proc.wait, daemon=True).start()
+        threading.Thread(target=_reap, args=(proc, folder, run["id"]), daemon=True).start()
         return run
 
 
@@ -951,7 +998,7 @@ class Session:
                     self.publish(question=question)
                 if path.is_file():
                     path.unlink(missing_ok=True)
-                    self.publish(state="running", question=None)
+                    self.publish(state="running", question=None, userStopped=True)
                     raise ProviderPaused("Stopped by you. No model request sent.")
                 time.sleep(0.5)
             self.publish(state="running", question=None)
@@ -1090,13 +1137,17 @@ def worker():
 
     os.environ[provider_policy.RUN] = run["id"]
     provider_policy.pause = session.hold
+    token = notify.collect_errors.set(True)
     try:
         state, detail = execute(session)
     except (Exception, SystemExit, KeyboardInterrupt) as exc:
         state, detail = "failed", f"{type(exc).__name__}: {exc}"
         if session.run.get("delivery"):
             state, detail = "publication", str(exc)
+    finally:
+        notify.collect_errors.reset(token)
     session.publish(state=state, detail=str(detail)[:1600], ended=time.time(), question=None)
+    _alert_stop(folder, session.run)
 
 
 def resolve_push(folder, root, python, packet):

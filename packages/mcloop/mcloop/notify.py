@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import os
+import re
+import socket
 import subprocess
 import urllib.parse
 import urllib.request
+from contextvars import ContextVar
 from pathlib import Path
+
+collect_errors = ContextVar("collect_errors", default=False)
 
 ENV_FILE = Path.home() / ".claude" / "telegram-hook.env"
 
@@ -33,16 +38,17 @@ def _get_config() -> tuple[str, str, str]:
     return bot_token, chat_id, imessage_id
 
 
-def _send_telegram(text: str) -> None:
+def _send_telegram(text: str, *, plain: bool = False) -> None:
     if "PYTEST_CURRENT_TEST" in os.environ:
         return
     bot_token, chat_id, _ = _get_config()
     if not bot_token or not chat_id:
         return
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    data = urllib.parse.urlencode(
-        {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
-    ).encode()
+    fields = {"chat_id": chat_id, "text": text}
+    if not plain:
+        fields["parse_mode"] = "Markdown"
+    data = urllib.parse.urlencode(fields).encode()
     req = urllib.request.Request(url, data=data)
     try:
         with urllib.request.urlopen(req, timeout=10):
@@ -80,8 +86,60 @@ def notify(message: str, level: str = "info") -> None:
     """
     if os.environ.get("MCLOOP_NOTIFY") == "0":
         return
+    if level == "error" and collect_errors.get():
+        return
     prefix = {"info": "", "warning": "Warning: ", "error": "ERROR: "}.get(level, "")
     if os.environ.get("MCLOOP_IMESSAGE"):
         _send_imessage(f"McLoop: {prefix}{message}")
     else:
         _send_telegram(f"*McLoop* {prefix}{message}")
+
+
+def stop_reason(state: str, detail: str) -> str:
+    """Use fixed descriptions. Exceptions and review output can contain private data."""
+    if state == "lost":
+        return "Worker exited unexpectedly"
+    if state == "publication":
+        return "Could not confirm the push"
+    if state != "failed" or detail.startswith(
+        ("User observation and ", "User observation recorded;")
+    ):
+        return ""
+    text = detail.lower()
+    for match, reason in (
+        ("claude subscription login unverified", "Claude subscription login unverified"),
+        ("codex subscription login unverified", "Codex subscription login unverified"),
+        ("requirement review rejected", "Requirement review rejected"),
+        ("requirement review blocked", "Requirement review blocked"),
+        ("checks failed", "Checks failed"),
+        ("test failed", "Tests failed"),
+        ("commit failed", "Commit failed"),
+        ("audit failed", "Audit failed"),
+        ("worker did not start", "Worker failed to start"),
+        ("could not launch", "Worker failed to start"),
+        ("task failed", "Task failed"),
+    ):
+        if match in text:
+            return reason
+    return "Run failed"
+
+
+def send_stop(root: str, task: str, reason: str, *, desktop: bool) -> None:
+    """A delivery failure must never change a run's result."""
+    if not reason or os.environ.get("MCLOOP_NOTIFY") == "0":
+        return
+    try:
+        host = socket.gethostname().split(".")[0]
+        project = " ".join(Path(root).name.split())[:100]
+        lines = [f"🔴 McLoop stopped — {host}", f"Project: {project}"]
+        if re.fullmatch(r"[A-Za-z]+-[0-9]{1,16}", task or ""):
+            lines.append(f"Task: {task}")
+        lines.append(f"Error: {reason}")
+        lines.append(
+            "Open McLoop in Bob to review and resume."
+            if desktop
+            else "Check the run log before restarting McLoop."
+        )
+        _send_telegram("\n".join(lines), plain=True)
+    except Exception:
+        pass
