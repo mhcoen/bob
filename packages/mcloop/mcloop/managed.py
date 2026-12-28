@@ -227,6 +227,28 @@ class Candidate:
             self.progress.append(record)
         self.reviewed = hashlib.sha256(after).hexdigest()
 
+    def copy_website(self):
+        from mcloop.desktop import website_inputs
+
+        expected = self.session.run.get("website")
+        if not expected:
+            return
+        inputs = website_inputs(self.root)
+        if {k: hashlib.sha256(v).hexdigest() for k, v in inputs.items()} != expected:
+            raise ValueError("Website references changed after preview.")
+        for directory in (self.path / "ref", self.path / "ref/website"):
+            if directory.is_symlink():
+                raise ValueError("Unsafe website reference directory.")
+            directory.mkdir(exist_ok=True)
+        with (self.path / ".git/info/exclude").open("a") as ignore:
+            for name, data in inputs.items():
+                dest = self.path / name
+                if not os.path.lexists(dest):
+                    with dest.open("xb") as stream:
+                        stream.write(data)
+                    print("/" + name, file=ignore)
+        review_guard.matches(self.path, expected)
+
     def __enter__(self):
         from mcloop.git_ops import _ensure_git, _stage_safe
 
@@ -276,6 +298,7 @@ class Candidate:
             if value:
                 command(path, "config", key, value)
         command(path, "checkout", "--quiet", "--detach", self.base)
+        self.copy_website()
         runtime = path / ".mcloop"
         (root / ".mcloop").mkdir(exist_ok=True)
         if runtime.exists() or runtime.is_symlink():

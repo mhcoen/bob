@@ -322,6 +322,31 @@ def reconcile_held(folder, root, session):
     return True
 
 
+def website_inputs(root):
+    """Only the bounded website export, never arbitrary private reference files."""
+    from duplo.review_status import read
+
+    fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        index = "ref/website/README.md"
+        raw = read(fd, index, 65536)
+        if not raw or not raw.startswith(b"# Reference pictures\n"):
+            return {}
+        result = {index: raw}
+        for n in range(1, 25):
+            name = f"picture-{n:02d}.jpg"
+            if b"- " + name.encode() + b":" not in raw:
+                continue
+            path = "ref/website/" + name
+            data = read(fd, path, 2 << 20)
+            if not data or not data.startswith(b"\xff\xd8"):
+                raise ValueError("Reapply the document to refresh " + path)
+            result[path] = data
+        return result
+    finally:
+        os.close(fd)
+
+
 def fingerprint(root: Path, prior: str) -> dict:
     """Read run inputs only when the operator requests a launch preview."""
     create = not (root / ".git").exists()
@@ -386,6 +411,8 @@ def fingerprint(root: Path, prior: str) -> dict:
         upstream,
         destinations,
     ]
+    website = {k: hashlib.sha256(v).hexdigest() for k, v in website_inputs(root).items()}
+    identity.append(website)
     checksum = hashlib.sha256(json.dumps(identity).encode())
     for path in [
         root / k
@@ -422,6 +449,7 @@ def fingerprint(root: Path, prior: str) -> dict:
         if line[3:] in ("PLAN.md", "BUGS.md", "SPEC.md", "SOFTWARE_DESIGN.md")
     ]
     return dict(
+        website=website,
         documents=documents if head else [],
         target=target,
         outgoing=outgoing,
@@ -657,6 +685,7 @@ def start(
             audit=packet.get("audit") is True,
             push=push,
             target=preview["target"] if push else {},
+            website=preview.get("website", {}),
             documents=preview["documents"] if mode != "verify" else [],
             branch=preview["branch"],
             before=preview["head"],
