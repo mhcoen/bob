@@ -197,7 +197,31 @@ def _read_file(root: Path, name: str) -> str:
     path = _safe_path(root, name)
     if path.stat().st_size > MAX_INPUT_BYTES * 8:
         raise ValueError(f"Review file exceeds the size limit: {name}")
-    return path.read_text()
+    try:
+        return path.read_text()
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"{name} is not UTF-8 text. Cite the test assertions or written observations instead."
+        ) from exc
+
+
+def _changed_file(root, name):
+    path = _safe_path(root, name)
+    if not path.exists():
+        return "[deleted]"
+    if path.suffix.lower() in {".png", ".jpg", ".jpeg"}:
+        with path.open("rb") as stream:
+            header = stream.read(8)
+            png = path.suffix.lower() == ".png"
+            if header.startswith(b"\x89PNG\r\n\x1a\n" if png else b"\xff\xd8\xff"):
+                stream.seek(0)
+                return {
+                    "format": "image_metadata",
+                    "type": "png" if png else "jpeg",
+                    "bytes": path.stat().st_size,
+                    "sha256": hashlib.file_digest(stream, "sha256").hexdigest(),
+                }
+    return _read_file(root, name)
 
 
 def prepare_evidence(
@@ -228,6 +252,7 @@ def prepare_evidence(
         "the packet size. Do not count lines or bytes, inspect Bob source code, or write packet "
         "assembly scripts. Existing file:START-END references are also accepted. "
         "Cover every obligation of the task, including preserved interfaces and failure behavior. "
+        "For screenshots cite written observations and tests, never image files as text. "
         "Cite relevant complete design paragraphs and actual assertions or recorded observations. "
         "For declarations or other work needing inspection, cite the declaration as verification "
         "and explain why inspection suffices in the requirement text. A module-name smoke test "
@@ -260,7 +285,7 @@ def _compact_changes(root: Path, baseline: str, changed: dict, ranges: dict) -> 
     """Use complete diffs where they and the cited passages cost less than full files."""
     existing = set(_git(root, "ls-tree", "-r", "--name-only", "-z", baseline).split("\0"))
     for name, content in changed.items():
-        if name not in existing:
+        if name not in existing or not isinstance(content, str):
             continue
         patch = _git(
             root,
@@ -427,7 +452,7 @@ def build_packet(
         if name.startswith((".mcloop/", "logs/")) or name in {"PLAN.md", "BUGS.md", "NOTES.md"}:
             continue
         path = _safe_path(root, name)
-        changed[name] = _read_file(root, name) if path.exists() else "[deleted]"
+        changed[name] = _changed_file(root, name)
         if name in documents and (not path.exists() or changed[name] != documents[name]):
             raise ReviewConfigurationChanged(f"Accepted design changed during this run: {name}")
     # Merge overlapping ranges in unchanged files. Every cited line remains present.
@@ -554,6 +579,9 @@ requirement is assessed as satisfied, no task obligation is missing, and finding
 In evidence arrays, cite the supplied evidence_id values (such as R1). Each ID identifies
 one exact file and line range in the packet's evidence dictionary. An evidence entry contains
 either its text or a changed_file with 1-based start_line and end_line into changed_files.
+Objects with format image_metadata identify image files by type, size and SHA-256.
+No pixels are supplied. Never infer visual conformance from metadata. Require actual
+test assertions or recorded observations and reject insufficient evidence.
 Objects with format output_log represent uncited diagnostic .log files under evidence/.
 Their sha256 and bytes describe the complete file retained in the project. Only the last
 4000 bytes are supplied; output_omitted_bytes reports any omitted content. These are

@@ -2439,6 +2439,8 @@ def run_loop(
         repair = {}
         if work := display.candidate():
             repair = work.repair
+            if repair.get("resumeReview") and not saved_review:
+                raise ValueError("Saved review inputs changed. No new editor was started.")
             if repair and repair["task"] != task.task_id:
                 raise ValueError("The next task differs from the saved repair.")
             work.remember_task(active_file, task, task_start_sha)
@@ -2580,7 +2582,7 @@ def run_loop(
                 pending_switch_reason = ""
             attempt = 0
             last_error = ""
-            if repair:
+            if repair and not repair.get("resumeReview"):
                 last_error = (
                     "Repair saved work. Keep completed edits and tests. Update evidence.\n"
                     + repair["reason"]

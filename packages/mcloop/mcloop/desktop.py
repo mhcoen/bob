@@ -71,19 +71,50 @@ def rejection(data):
     )
 
 
+def blocked_review(data):
+    if data.get("reviewBlocked"):
+        return data["reviewFinding"]
+    if data.get("state") != "failed" or not data.get("detail", "").startswith(
+        "Requirement review blocked"
+    ):
+        return ""
+    summary = data.get("output", "").rpartition("\nFailed: ")[2]
+    for line in summary.splitlines()[1:]:
+        if line.strip().startswith("Requirement review blocked:"):
+            return line.strip()[:4000]
+    return ""
+
+
 def repair_preview(folder, root, previous):
     """Only reuse exact files that the previous worker exposed to Code."""
-    reason = rejection(previous)
+    blocked = blocked_review(previous)
+    reason = blocked or rejection(previous)
     if not reason or not previous.get("availableInCode") or previous.get("root") != str(root):
         return {}
     task = load(folder / "manual-task")
     saved = folder / ("candidate-" + previous["id"])
     plan = root / "PLAN.md"
+    if blocked and task:
+        key = task["taskID"] + "\n" + task["label"]
+        checkpoint = (
+            root / ".mcloop/review-resume" / (hashlib.sha256(key.encode()).hexdigest() + ".json")
+        )
+        saved_review = load(checkpoint)
+        if (
+            saved_review.get("task") != key
+            or saved_review.get("baseline") != task["base"]
+            or task["client"] != previous["client"]
+        ):
+            return {}
     if (
         not task.get("taskID")
         or task.get("root") != str(root)
         or task.get("file") != "PLAN.md"
-        or previous["detail"].splitlines()[0] != f"Task failed: [{task['taskID']}] {task['label']}"
+        or (
+            not blocked
+            and previous["detail"].splitlines()[0]
+            != f"Task failed: [{task['taskID']}] {task['label']}"
+        )
         or not saved.is_dir()
         or saved.is_symlink()
         or str(saved) != previous.get("candidate")
@@ -120,6 +151,8 @@ def repair_preview(folder, root, previous):
     if not hashes:
         return {}
     result = dict(task=task["taskID"], reason=reason, files=hashes)
+    if blocked:
+        result.update(resumeReview=True, client=task["client"], previous=previous["id"])
     result["token"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     return result
 
@@ -173,6 +206,14 @@ def status(folder: Path) -> dict:
                 state="changed",
                 detail="Changed since verification. Check this revision again.",
             )
+    if blocked := blocked_review(data):
+        data["reviewBlocked"] = True
+        data["reviewFinding"] = blocked
+        data["detail"] = (
+            "Review paused while reading a screenshot. The completed edit is saved."
+            if "codec can't decode byte 0x89" in blocked
+            else blocked
+        )
     if reason := rejection(data):
         data["reviewFinding"] = reason
         data["detail"] = data["detail"].splitlines()[0] + "\n" + reason
@@ -710,6 +751,12 @@ def start(
         repair = {}
         if not retry_push and mode in ("one", "stage", "all"):
             repair = repair_preview(folder, root, previous)
+            if (
+                blocked_review(previous)
+                and previous.get("availableInCode")
+                and (not repair or repair.get("client") != client)
+            ):
+                raise ValueError("Refresh the saved review and use its original editor.")
             if (repair or packet.get("repair")) and (
                 not repair or packet.get("repair") != repair["token"]
             ):

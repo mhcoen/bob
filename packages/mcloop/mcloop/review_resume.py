@@ -10,6 +10,7 @@ import shlex
 import shutil
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from bob_tools.json_state import atomic_write_json
@@ -132,6 +133,23 @@ def load(root: Path, policy: ReviewPolicy, task: str) -> tuple[str, str | None, 
     baseline = data.get("baseline", "")
     if not isinstance(baseline, str) or not re.fullmatch(r"[0-9a-fA-F]{40,64}", baseline):
         raise ValueError("Invalid review-resume baseline")
+    # The private checkout gets a new name on every desktop launch. Both
+    # .mcloop links must still point at the same project's configuration.
+    from mcloop import display
+
+    work = display.candidate()
+    if work and work.path == root and work.repair.get("resumeReview"):
+        old = work.session.folder / ("candidate-" + work.repair["previous"])
+        shared = work.root / ".mcloop"
+        if not all((p / ".mcloop").samefile(shared) for p in (old, root)):
+            raise ValueError("Saved review belongs to a different project.")
+        policy = replace(
+            policy,
+            configuration=tuple(
+                (old / path.relative_to(root) if path.is_relative_to(root) else path, digest)
+                for path, digest in policy.configuration
+            ),
+        )
     if (
         data.get("task") != task
         or (

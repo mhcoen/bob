@@ -1299,3 +1299,38 @@ def test_review_resolution_cache_does_not_hide_input_changes(project, change):
     if change != "references":
         assert "changed_files/ports.swift" in result.output
         assert parser.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "name,header", [("window.png", b"\x89PNG\r\n\x1a\n"), ("window.jpg", b"\xff\xd8\xff")]
+)
+def test_changed_screenshot_is_bound_without_decoding_as_text(project, name, header):
+    import hashlib
+
+    root, policy, baseline = project
+    path = root / name
+    path.write_bytes(header + b"old")
+    subprocess.run(["git", "add", name], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "Image",
+        ],
+        cwd=root,
+        check=True,
+    )
+    baseline = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    data = header + b"new"
+    path.write_bytes(data)
+    screenshot = build_packet(root, policy, "Review", baseline)["changed_files"][name]
+    assert screenshot["format"] == "image_metadata"
+    assert screenshot["bytes"] == len(data)
+    assert screenshot["sha256"] == hashlib.sha256(data).hexdigest()
+    path.write_bytes(header + b"two")
+    assert build_packet(root, policy, "Review", baseline)["changed_files"][name] != screenshot

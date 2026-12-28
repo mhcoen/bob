@@ -906,3 +906,54 @@ def test_resume_only_uses_unchanged_saved_review_work(history):
         work.complete("Repair", [task], work.path / "PLAN.md")
     assert (root / "task").read_text() == "repaired"
     assert (root / "personal").read_text() == "private"
+
+
+def test_blocked_review_restores_checkpoint_across_desktop_checkouts(history, monkeypatch):
+    from mcloop import review_resume, task_review
+    from mcloop.desktop import repair_preview
+    from mcloop.runner import RunResult
+
+    root, _, _, session = history
+    session.folder = root.parent
+    plan = root / "PLAN.md"
+    plan.write_text(canonical_plan_text("# Plan\n\n- [ ] Format values\n"))
+    for name in ("SPEC.md", "SOFTWARE_DESIGN.md"):
+        (root / name).write_text("Format values.")
+    command(root, "add", "PLAN.md", "SPEC.md", "SOFTWARE_DESIGN.md")
+    command(root, "commit", "-qm", "Plan")
+    base = managed.git(root, "rev-parse", "HEAD")
+    session.run.update(
+        id="first",
+        root=str(root),
+        before=base,
+        branch="main",
+        documents=[],
+        push=False,
+        client="codex",
+    )
+    task = find_next(parse(plan))
+    key = task.task_id + "\n" + task.text
+    monkeypatch.setattr(display, "operator", session)
+    with Candidate(session, root) as work:
+        session.candidate = work
+        work.remember_task(work.path / "PLAN.md", task, base)
+        (work.path / "screen.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        policy = task_review.load_policy(work.path)
+        review_resume.save(
+            work.path, policy, key, base, "editor", RunResult(True, "done", 0, work.path / "log")
+        )
+        work.preserve()
+    session.run.update(
+        state="failed",
+        detail="Requirement review blocked; task remains pending.",
+        output="\nFailed: task\n  Requirement review blocked: decoding\n",
+    )
+    repair = repair_preview(session.folder, root, session.run)
+    assert repair["resumeReview"]
+    session.run.update(id="again", repair=repair)
+    with Candidate(session, root) as work:
+        session.candidate = work
+        policy = task_review.load_policy(work.path)
+        assert review_resume.load(work.path, policy, key)[0] == base
+        (work.path / "screen.png").write_bytes(b"changed")
+        assert review_resume.load(work.path, policy, key) is None
