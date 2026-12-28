@@ -211,7 +211,13 @@ def test_build_sync_prompt_no_problems_instruction():
     assert "No problems found." in prompt
 
 
-# --- build_audit_prompt ---
+def test_audit_allows_source_inspection_without_read_tool():
+    prompt = build_audit_prompt()
+    assert "read-only shell commands" in prompt
+    assert "Only use the Read tool" not in prompt
+    assert "Do NOT execute the code" in prompt
+    assert "Only write .mcloop/audit-report.md" in prompt
+
 
 
 def test_build_audit_prompt_defect_categories():

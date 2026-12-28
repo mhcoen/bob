@@ -2245,15 +2245,17 @@ def test_run_audit_fix_cycle_audit_failure(tmp_path):
     mock_fix.assert_not_called()
 
 
-def test_run_audit_fix_cycle_no_bugs_md(tmp_path):
+def test_run_audit_fix_cycle_no_bugs_md(tmp_path, capsys):
     """When audit succeeds but the audit report is not written, result is failed."""
     with (
-        patch("mcloop.audit.run_audit", return_value=_make_result()),
+        patch("mcloop.audit.display.operator", True),
+        patch("mcloop.audit.run_audit", return_value=_make_result(output="No Read tool")),
         patch("mcloop.audit.run_bug_fix") as mock_fix,
     ):
         result = _run_audit_fix_cycle(tmp_path, tmp_path / "logs")
 
     assert result == AuditResult.failed
+    assert "Auditor response: No Read tool" in capsys.readouterr().out
     mock_fix.assert_not_called()
 
 
@@ -10513,6 +10515,35 @@ def test_terminal_failure_task_exhausted_skips_build(tmp_path):
 
     mock_build.assert_not_called()
     mock_audit.assert_not_called()
+
+
+def test_resume_failed_final_audit(tmp_path, capsys):
+    import json
+
+    plan = tmp_path / "PLAN.md"
+    plan.write_text(canonical_plan_text("# Plan\n\n- [x] Done\n"))
+    previous = tmp_path / ".mcloop/runs/latest.json"
+    previous.parent.mkdir(parents=True)
+    previous.write_text(
+        json.dumps(
+            dict(
+                audit_result="failed",
+                full_suite_passed=True,
+                build_passed=True,
+                commit_hashes=["abc"],
+            )
+        )
+    )
+    status, _ = _run_loop_with_patches(
+        plan,
+        extra_patches={
+            "mcloop.main._get_git_hash": "abc",
+            "mcloop.main._run_audit_fix_cycle": AuditResult.failed,
+        },
+    )
+    assert "Retrying failed final audit" in capsys.readouterr().out
+    assert status.status == "failure"
+    assert json.loads(previous.read_text())["commit_hashes"] == ["abc"]
 
 
 def test_terminal_failure_audit_failure_skips_build_and_success(tmp_path):

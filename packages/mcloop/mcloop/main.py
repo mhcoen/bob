@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import json
 import re
 import select
 import shlex
@@ -1778,20 +1779,41 @@ def run_loop(
         and not _early_has_bugs
         and not any(t.failed for t in _all_tasks(_early_bug_tasks + _early_plan_tasks))
     ):
-        # All phases already complete and no bugs to work.
-        total = time.monotonic() - run_start_mono
-        _build_and_write_summary(
-            project_dir,
-            run_start_iso,
-            elapsed_seconds=total,
-            mode="plan",
-            task_entries=[],
-            check_entries=[],
-            commit_hashes=[],
-            terminal_status="success",
-        )
-        notify("All phases already complete")
-        return RunStatus("success", detail="All phases already complete")
+        # A failed final audit leaves every task checked. Resume it only
+        # against the revision whose suite and build already passed.
+        previous = project_dir / ".mcloop/runs/latest.json"
+        try:
+            last = json.loads(previous.read_text())
+        except (OSError, ValueError):
+            last = {}
+        if (
+            not no_audit
+            and isinstance(last, dict)
+            and last.get("audit_result") == "failed"
+            and last.get("full_suite_passed") is True
+            and last.get("build_passed") is True
+            and isinstance(last.get("commit_hashes"), list)
+            and last["commit_hashes"]
+            and (head := _get_git_hash(project_dir))
+            and last["commit_hashes"][-1] == head
+        ):
+            print(formatting.system_msg("Retrying failed final audit"), flush=True)
+            commit_hashes.append(head)
+        else:
+            # All phases already complete and no bugs to work.
+            total = time.monotonic() - run_start_mono
+            _build_and_write_summary(
+                project_dir,
+                run_start_iso,
+                elapsed_seconds=total,
+                mode="plan",
+                task_entries=[],
+                check_entries=[],
+                commit_hashes=[],
+                terminal_status="success",
+            )
+            notify("All phases already complete")
+            return RunStatus("success", detail="All phases already complete")
 
     # Bug-only mode: when BUGS.md has unchecked items, work only those
     # tasks. Do not fall through to feature tasks, do not start the
@@ -3958,10 +3980,10 @@ def run_loop(
                         flush=True,
                     )
                     notify(
-                        "Run ended: audit session failed. See the audit output for details.",
+                        "Run ended: audit session failed.",
                         level="error",
                     )
-                    terminal_failure = "Audit failed. See the audit output for details."
+                    terminal_failure = "Audit failed before verification finished."
                 elif audit_result == AuditResult.deferred:
                     # A rate/session limit is transient and orthogonal to
                     # whether the code passed audit. Deferred is inconclusive,

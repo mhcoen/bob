@@ -136,7 +136,7 @@ def _run_audit_fix_cycle(
             return AuditResult.deferred
         if round_result is None:
             # Session crashed or BUGS.md not produced
-            notify("Audit failed. Check the audit output for details.")
+            notify("Audit failed before verification finished.")
             return AuditResult.failed
         if not round_result:
             # No bugs found or fixed — no need for another round
@@ -230,6 +230,8 @@ def _run_single_audit_round(
                 f"audit: audit report not written, skipping fix [{_audit_el}]",
                 flush=True,
             )
+            if display.operator and audit_result.output.strip():
+                print("Auditor response: " + audit_result.output.strip()[:4000], flush=True)
             return None
 
         bugs_content = bugs_path.read_text()

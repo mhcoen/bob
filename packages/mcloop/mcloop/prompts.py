@@ -109,6 +109,8 @@ def build_audit_prompt(existing_bugs: str = "") -> str:
     """
     parts = [
         "You are auditing this codebase for bugs.\n",
+        "Do not make criticism for criticisms sake. I have no interest in hearing you "
+        "show off by attacking something to show off.\n",
         "A bug is a defect in the code's logic that causes "
         "wrong output, crashes, infinite loops, or silent "
         "failures arising from the code's own logic. "
@@ -165,10 +167,10 @@ def build_audit_prompt(existing_bugs: str = "") -> str:
         "found' on correct code has done the job.\n",
         "IMPORTANT: This is a source-code-only review. "
         "Read the source files and reason about defects "
-        "from the code. Do NOT run bash commands, python "
-        "snippets, or any other experiments to test edge "
-        "cases. Do NOT execute the code. Only use the "
-        "Read tool to examine source files. Report only "
+        "from the code. Use available file tools or read-only shell commands "
+        "such as ls, rg, cat and sed to list, search and read files. "
+        "Do NOT execute the code, run tests or conduct experiments. "
+        "Only write .mcloop/audit-report.md. Report only "
         "bugs you can see directly in the code.\n",
     ]
 
