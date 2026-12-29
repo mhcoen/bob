@@ -10,9 +10,11 @@ from bob_tools.planfile.milestones import phase_tasks
 from bob_tools.planfile.model import TaskStatus
 from mcloop.plan_revision import validate_revision
 
+from duplo.conversation import FIRST_USE, FIRST_USE_CHECKS
 from duplo.software_design import SoftwareDesignError
 
-EDIT_INSTRUCTIONS = """
+EDIT_INSTRUCTIONS = (
+    """
 Return only JSON: {"base_sha256": supplied hash, "rationale": explanation,
 "operations": [...]}. Do not return a complete Markdown plan.
 Allowed operations:
@@ -40,6 +42,11 @@ path before further subsystem work, then extend it. Return at most 30000 charact
 Maximum 128 operations. Prefer extending existing pending integration tasks over
 adding duplicate suites. Create any needed milestone command before invoking it.
 """
+    + " "
+    + FIRST_USE
+    + " "
+    + FIRST_USE_CHECKS
+)
 
 
 def plan_hash(plan):

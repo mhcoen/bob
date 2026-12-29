@@ -4,6 +4,25 @@ from __future__ import annotations
 
 import re
 
+FIRST_USE = (
+    "For each feature that needs external data, trace a fresh install to a useful result. "
+    "Name the source and how the app obtains data, account or cost, permissions, privacy, "
+    "usage rights, attribution, freshness, update controls and offline behavior. Prefer a "
+    "direct online source when available. Respect explicit local-only or import workflows. "
+    "Never assume users will find or prepare provider files. Include discoverable in-app "
+    "guidance, source and date, and recovery for missing, stale, invalid or unavailable data. "
+    "For reference apps, inventory menus, shortcuts and help from supplied evidence or "
+    "published documentation. Cite sources. Flag unknown menu placement and unseen behavior. "
+    "Never infer parity from screenshots or inspect installed reference apps."
+)
+FIRST_USE_CHECKS = (
+    "For applicable features require linked tasks and acceptance evidence from a fresh "
+    "install through real data acquisition and use, failure, retry and offline operation. "
+    "Test fixtures alone cannot prove provider access. Use a controlled integration check "
+    "or recorded observation with provenance. If permission or access is missing, flag "
+    "the gap. Verify documented commands through their actual user interface."
+)
+
 FORMATS = {
     "SPEC.md": (
         "Use ## Purpose, ## Scope, ## Behavior, ## Architecture, ## Design and ## References "
@@ -57,6 +76,11 @@ def instruction(message: str, action: str, name: str, offer: bool) -> str:
                 "remains open. Offer a draft by ending with a line containing [DUPLO_READY]. "
                 "Wait for the user's choice unless they already requested a draft."
             )
+    role += " " + FIRST_USE
+    if name == "PLAN.md" or action == "review":
+        role += " " + FIRST_USE_CHECKS
+    if name == "SPEC.md":
+        role += " Give each applicable first-use workflow an observable requirement ID."
     return role + "\n\nUser request\n" + message
 
 

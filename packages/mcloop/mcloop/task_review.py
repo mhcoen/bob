@@ -236,7 +236,10 @@ def prepare_evidence(
         path.unlink(missing_ok=True)
     return (
         "\n\nCompletion requires an independent requirement review. Read the accepted design "
-        "before implementation. Write " + str(path.resolve()) + " as JSON with a nonempty "
+        "before implementation. For external data tasks, show how a fresh install obtains "
+        "and uses the real source, explains setup and freshness, and recovers offline. "
+        "Cite actual observations for provider integration and distinguish fixture tests. "
+        "For menu parity, cite documented commands and prove their UI behavior. Write " + str(path.resolve()) + " as JSON with a nonempty "
         "requirements array. Each entry has requirement (text), design, implementation, "
         "and verification (arrays of file paths, file#symbol or file#Markdown heading "
         "references). "
@@ -558,6 +561,12 @@ Passing a smoke test or compilation does not establish requirement conformance. 
 suffice for declarations when they encode the required contract. Deferred work is acceptable
 only when the current task does not require it. Report substantive defects with references.
 Ignore formatting preferences.
+For tasks delivering external data, check the first-use path against the agreed source,
+permissions, cost, freshness, privacy, in-app guidance, offline behavior and recovery.
+Reject fixture-only evidence for required live integration or an unexplained file import
+in place of online access. Respect explicit offline scope. For reference UI tasks require
+evidence for claimed menu behavior and shortcuts. Never invent undocumented placement.
+Do not make criticism for criticisms sake. I have no interest in hearing you show off by attacking something to show off.
 
 When present, mcloop_checks records the orchestrator's check result after the editor
 finished. Use it to determine whether the recorded command passed; editor notes about

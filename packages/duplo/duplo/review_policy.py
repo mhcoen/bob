@@ -119,7 +119,7 @@ def compatible(record, kind, fingerprint, criteria=None):
 
 # The source snapshot is data, never imported. Bump only the affected rule
 # when a procedure changes. Shared validation has its own version.
-PROCEDURES = {"generation": 1, "adoption": 1, "revision": 1}
+PROCEDURES = {"generation": 2, "adoption": 2, "revision": 2}
 VALIDATION_VERSION = 1
 
 
@@ -137,7 +137,7 @@ def _v2_plan(procedure, criteria):
 # New receipt identities depend only on reviewed procedure versions and evidence.
 # test_review_policy.test_review_assets flags asset drift for an explicit version
 # decision. Never use that development-only digest to invalidate receipts.
-DESIGN_RULES = {"author": 1, "review": 1, "judge": 1, "patch": 1, "validation": 1}
+DESIGN_RULES = {"author": 2, "review": 2, "judge": 1, "patch": 1, "validation": 1}
 REVIEWERS = ("subscription", "deepseek", "moonshot")
 REVISION_ROUTES = {"desktop": 1, "cli": 1}
 

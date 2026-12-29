@@ -23,6 +23,8 @@ from mcloop import completion, worker_identity
 from mcloop.plan_revision import validate_revision
 from orchestra import billing
 
+from duplo.conversation import FIRST_USE, FIRST_USE_CHECKS
+
 from . import bounded_review, design_plan, software_design
 from .design_command import prepare_inputs
 from .file_ops import project_owner
@@ -44,10 +46,16 @@ def files_for(kind):
 
 
 EXISTING_REVIEW = (
-    "Review the complete proposed plan against the design, original and objective. "
-    "Reject missing requirements, changed past work, unsafe dependencies or inadequate "
-    "checks. Return only JSON with decision accept or reject, checks mapping every "
-    "listed check to a boolean, and feedback explaining gaps and affected task IDs."
+    (
+        "Review the complete proposed plan against the design, original and objective. "
+        "Reject missing requirements, changed past work, unsafe dependencies or inadequate "
+        "checks. Return only JSON with decision accept or reject, checks mapping every "
+        "listed check to a boolean, and feedback explaining gaps and affected task IDs."
+    )
+    + " "
+    + FIRST_USE
+    + " "
+    + FIRST_USE_CHECKS
 )
 
 
@@ -354,8 +362,8 @@ def capture(root, stage, kind, objective="", selected=None, correction=None, pro
 
 
 def normalize_existing(original):
-    from bob_tools.planfile.preflight import _normalize_to_constructed
     from bob_tools.planfile.milestones import phase_tasks
+    from bob_tools.planfile.preflight import _normalize_to_constructed
 
     source = before = parse_plan(original.decode())
     try:

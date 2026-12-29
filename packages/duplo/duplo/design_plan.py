@@ -6,12 +6,13 @@ from dataclasses import asdict
 
 from bob_tools.json_state import atomic_write_json, read_json_object
 from bob_tools.planfile import render_plan, save, validate_plan
-from bob_tools.planfile.model import TaskStatus
 from bob_tools.planfile.milestones import MILESTONE_INSTRUCTIONS, validate_milestones
+from bob_tools.planfile.model import TaskStatus
 from orchestra.api.dispatch import _resolve_compound_model_identifiers
 from orchestra.config import load_config
 
 from duplo.bounded_review import parse_object
+from duplo.conversation import FIRST_USE, FIRST_USE_CHECKS
 from duplo.council import typed_plan_from_synthesizer_text
 from duplo.plan_author_role import PLAN_AUTHOR_CRITERIA
 from duplo.plan_sanity import check_plan_sanity
@@ -24,35 +25,47 @@ from duplo.software_design import (
 )
 
 AUTHOR_INSTRUCTIONS = (
-    "Write the complete implementation phase sequence for the accepted design. "
-    "Return only a Markdown plan with ## Phase phase_001: Title headers, numbered "
-    "sequentially, and unchecked tasks. Use 5-15 top-level tasks per phase. "
-    "Put prerequisites before their consumers. Preserve interfaces and recovery "
-    "contracts. Include integration work and failure-path verification with explicit "
-    'expected outcomes. Use [feat: "Requirement name"] annotations for feature '
-    "tasks and [accept: command-exit: COMMAND] for executable acceptance checks. "
-    "Reserve [USER] for checks requiring human participation or an explicit "
-    "product decision. Document and test-expectation reviews are ordinary model "
-    "tasks unless the accepted criteria explicitly require a human reviewer. "
-    "Name the review inputs, report path and conditions for escalating unresolved "
-    "disagreements. Do not ask the user to reapprove an accepted design during "
-    "implementation. Describe a complete "
-    "plan without implementing it. Supplied criteria also apply to each phase. "
-    "Return the plan within 50000 characters. " + MILESTONE_INSTRUCTIONS
+    (
+        "Write the complete implementation phase sequence for the accepted design. "
+        "Return only a Markdown plan with ## Phase phase_001: Title headers, numbered "
+        "sequentially, and unchecked tasks. Use 5-15 top-level tasks per phase. "
+        "Put prerequisites before their consumers. Preserve interfaces and recovery "
+        "contracts. Include integration work and failure-path verification with explicit "
+        'expected outcomes. Use [feat: "Requirement name"] annotations for feature '
+        "tasks and [accept: command-exit: COMMAND] for executable acceptance checks. "
+        "Reserve [USER] for checks requiring human participation or an explicit "
+        "product decision. Document and test-expectation reviews are ordinary model "
+        "tasks unless the accepted criteria explicitly require a human reviewer. "
+        "Name the review inputs, report path and conditions for escalating unresolved "
+        "disagreements. Do not ask the user to reapprove an accepted design during "
+        "implementation. Describe a complete "
+        "plan without implementing it. Supplied criteria also apply to each phase. "
+        "Return the plan within 50000 characters. " + MILESTONE_INSTRUCTIONS
+    )
+    + " "
+    + FIRST_USE
+    + " "
+    + FIRST_USE_CHECKS
 )
 
 
 REVIEW_INSTRUCTIONS = (
-    "Review the complete plan against the accepted design and specification. "
-    "Check requirement coverage, prerequisite ordering, cross-phase interfaces, "
-    "verification outcomes, and scope. Check that the first milestone demonstrates an "
-    "assembled executable path, subsequent milestones extend it, and simulations "
-    "are replaced when implementations become available. Compilation alone is "
-    "insufficient. Assess whether test expectations describe "
-    "the intended behavior. Also assess the configured criteria. Return only JSON "
-    "with decision (accept or reject), checks (every supplied check ID mapped to "
-    "a boolean), and feedback (a nonempty string explaining findings). "
-    "Accept only when all required checks pass. Return within 12000 characters."
+    (
+        "Review the complete plan against the accepted design and specification. "
+        "Check requirement coverage, prerequisite ordering, cross-phase interfaces, "
+        "verification outcomes, and scope. Check that the first milestone demonstrates an "
+        "assembled executable path, subsequent milestones extend it, and simulations "
+        "are replaced when implementations become available. Compilation alone is "
+        "insufficient. Assess whether test expectations describe "
+        "the intended behavior. Also assess the configured criteria. Return only JSON "
+        "with decision (accept or reject), checks (every supplied check ID mapped to "
+        "a boolean), and feedback (a nonempty string explaining findings). "
+        "Accept only when all required checks pass. Return within 12000 characters."
+    )
+    + " "
+    + FIRST_USE
+    + " "
+    + FIRST_USE_CHECKS
 )
 
 
@@ -135,7 +148,7 @@ def generate_design_plan(root, inputs, record, spec, session):
         if criterion["id"] in required:
             raise SoftwareDesignError("Plan criterion duplicates a built-in check.")
         required[criterion["id"]] = criterion.get("required", True)
-    from .review_policy import plan_binding, plan_policy, plan_procedure, REVIEW_ROUTE
+    from .review_policy import REVIEW_ROUTE, plan_binding, plan_policy, plan_procedure
     from .software_design import _read_state
 
     policy = plan_policy("generation", criteria, session=session)
@@ -150,7 +163,7 @@ def generate_design_plan(root, inputs, record, spec, session):
         if not isinstance(receipt.get("candidate"), str):
             raise SoftwareDesignError("Plan receipt has no reusable candidate; preserve it.")
         # Parsing a canonical candidate preserves its assigned task identities.
-        from bob_tools.planfile import parse_plan, assert_mcloop_canonical
+        from bob_tools.planfile import assert_mcloop_canonical, parse_plan
 
         plan = parse_plan(receipt["candidate"])
         validate_plan(plan)

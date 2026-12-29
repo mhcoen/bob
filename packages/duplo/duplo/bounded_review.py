@@ -13,6 +13,7 @@ import orchestra
 from bob_tools.json_state import atomic_write_json, read_json_object
 from orchestra.config import OrchestraConfig, WorkflowConfig
 
+from duplo.conversation import FIRST_USE, FIRST_USE_CHECKS
 from duplo.parsing import extract_json
 
 
@@ -269,6 +270,7 @@ def validate_findings(value, design, previous=()):
 
 def adjudicate(value, findings, previous=()):
     import jsonschema
+
     from duplo.software_design import SoftwareDesignError, _schema
 
     if set(value) != {"verdict", "dispositions"}:
@@ -311,7 +313,8 @@ def adjudicate(value, findings, previous=()):
     return value["verdict"], ledger
 
 
-REVIEW = """Review the engineering design against its requirements. Return only an object
+REVIEW = (
+    """Review the engineering design against its requirements. Return only an object
 with findings: a list of objects with id (stable F001-style string), targets (section
 keys or decision IDs), blocking (boolean), problem, and basis. Use only purpose,
 architecture, data_lifecycle, failure_behavior, evolution, verification, assumptions,
@@ -323,6 +326,11 @@ objection, verbatim. Previously resolved or dismissed findings need new evidence
 before reopening; record that evidence as a new finding with a new ID.
 Test assertions can encode incorrect expectations. Assess intended behavior itself.
 Return findings within 12000 characters."""
+    + " "
+    + FIRST_USE
+    + " "
+    + FIRST_USE_CHECKS
+)
 
 JUDGE = """Judge the design and the review findings. Return only an object with verdict
 and dispositions. The verdict follows the supplied schema. Each finding needs a
@@ -392,8 +400,11 @@ def prepare_author_design(design, requirements, specification):
     rows = design["coverage"]
     extra = [row for row in rows if row["requirement"] not in names]
     labels = set(re.findall(r"\bR-[0-9]+\b", specification))
-    if extra and names and names <= {row["requirement"] for row in rows} and all(
-        row["requirement"].split(" ", 1)[0] in labels for row in extra
+    if (
+        extra
+        and names
+        and names <= {row["requirement"] for row in rows}
+        and all(row["requirement"].split(" ", 1)[0] in labels for row in extra)
     ):
         notes = [
             f"{row['requirement']} ({', '.join(row['decision_ids'])}): {row['explanation']}"
@@ -416,7 +427,7 @@ def author_instructions():
     )[0] + (
         "\nUse each inputs.requirements name verbatim exactly once in coverage. "
         "Put numbered examples and detailed acceptance cases in verification. "
-        "Return the design within 50000 characters."
+        "Return the design within 50000 characters. " + FIRST_USE + " " + FIRST_USE_CHECKS
     )
 
 

@@ -4,23 +4,25 @@ from __future__ import annotations
 
 import json
 import os
-from bob_tools.models import independent, review_provider
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
 from bob_tools.json_state import StateError, atomic_write_json, read_json_object
+from bob_tools.models import independent, review_provider
 from bob_tools.planfile import PlanValidationError, load, render_plan, save
 from bob_tools.planfile.milestones import MILESTONE_INSTRUCTIONS
-from mcloop.completion import pending_receipts, project_owner as mcloop_owner
+from mcloop.completion import pending_receipts
+from mcloop.completion import project_owner as mcloop_owner
 from mcloop.plan_revision import _snapshot, prepare_revision_owned
 from mcloop.task_review import _git, _safe_path
 from orchestra import billing
 
 from duplo.bounded_review import _invoke, parse_object
-from duplo.revision_calls import RevisionSession
+from duplo.conversation import FIRST_USE, FIRST_USE_CHECKS
 from duplo.design_plan import _actors, _validate_review
 from duplo.file_ops import project_owner
+from duplo.revision_calls import RevisionSession
 from duplo.revision_edits import EDIT_INSTRUCTIONS, apply_edits, plan_hash
 from duplo.software_design import SoftwareDesignError, _digest, _read_state, require_design
 
@@ -37,17 +39,23 @@ CHECKS = {
     "executable_integration": True,
 }
 REVIEW_INSTRUCTIONS = (
-    "Review the proposed task operations against the original plan, accepted design "
-    "and revision objective. Task status DONE identifies existing implementation; do "
-    "not infer missing code merely because a phase still has pending tests. Check "
-    "prerequisite order, full retained scope and connected application behavior, and "
-    "that named simulations are replaced at the stated points. Do not demand executed "
-    "tests for this unimplemented proposal or reapprove the accepted design. Return "
-    "only JSON with decision (accept or reject), checks (every supplied ID mapped to "
-    "a boolean), and feedback (specific task IDs and corrections). Accept only if all "
-    "required checks pass. This is a sequencing review, not implementation acceptance. "
-    "Only the supplied design sections and decision choices are included; do not "
-    "invent omitted contracts or recommend changing them."
+    (
+        "Review the proposed task operations against the original plan, accepted design "
+        "and revision objective. Task status DONE identifies existing implementation; do "
+        "not infer missing code merely because a phase still has pending tests. Check "
+        "prerequisite order, full retained scope and connected application behavior, and "
+        "that named simulations are replaced at the stated points. Do not demand executed "
+        "tests for this unimplemented proposal or reapprove the accepted design. Return "
+        "only JSON with decision (accept or reject), checks (every supplied ID mapped to "
+        "a boolean), and feedback (specific task IDs and corrections). Accept only if all "
+        "required checks pass. This is a sequencing review, not implementation acceptance. "
+        "Only the supplied design sections and decision choices are included; do not "
+        "invent omitted contracts or recommend changing them."
+    )
+    + " "
+    + FIRST_USE
+    + " "
+    + FIRST_USE_CHECKS
 )
 
 
@@ -158,8 +166,8 @@ def generate_revision(
         snapshot = _snapshot(root)
         author, reviewer, criteria = _actors(root)
         independent(author, reviewer)
-        from .review_status import inspect, read, sha, PLAN_CHECKS
         from .review_policy import plan_policy
+        from .review_status import PLAN_CHECKS, inspect, read, sha
 
         fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
         try:
@@ -257,8 +265,9 @@ def generate_revision(
                 edits = parse_object(output)
                 candidate = apply_edits(plan, edits)
                 if prior:
-                    from .design_plan import check_plan_sanity
                     from bob_tools.planfile.milestones import validate_milestones
+
+                    from .design_plan import check_plan_sanity
 
                     validate_milestones(candidate, required=True)
                     if not check_plan_sanity(render_plan(candidate), spec=spec).ok:

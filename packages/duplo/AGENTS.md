@@ -9,7 +9,7 @@ detects new files and appends tasks for anything missing.
 
 ## Source files
 
-- `conversation.py` prepares interactive discussion, interview, draft and critique instructions for Bob and checks basic specification headings without model or file access.
+- `conversation.py` shares external data and reference evidence requirements with design, plan and revision reviews. It prepares interactive discussion, interview, draft and critique instructions for Bob and checks basic specification headings without model or file access.
 
 ### duplo/ (package)
 

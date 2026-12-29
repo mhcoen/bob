@@ -224,7 +224,7 @@ def _review_assets():
 
     from bob_tools.planfile.milestones import MILESTONE_INSTRUCTIONS
     from duplo.plan_author_role import PLAN_AUTHOR_CRITERIA
-    from duplo import design_plan, plan_revision, review_status
+    from duplo import design_plan, plan_revision, review_status, conversation
 
     root = Path(policy.__file__).parent
     workflows = root / "workflows"
@@ -282,6 +282,7 @@ def _review_assets():
         assets[f"{module}.py literals"] = policy.digest(literals)
 
     values = {
+        "first_use": [conversation.FIRST_USE, conversation.FIRST_USE_CHECKS],
         "milestones": MILESTONE_INSTRUCTIONS,
         "criteria": PLAN_AUTHOR_CRITERIA,
         "design": policy.DESIGN_RULES,
@@ -395,3 +396,27 @@ def test_policy_guard_names_changed_checks(monkeypatch):
         "review_status.PLAN_CHECKS",
     ):
         assert name in str(error.value)
+
+
+def test_external_data_and_reference_coverage():
+    from duplo import bounded_review, conversation, design_plan, desktop_review
+    from duplo import plan_revision, revision_edits
+
+    for name in conversation.FORMATS:
+        for action in ("guide", "talk", "draft", "review"):
+            prompt = conversation.instruction("Build a weather app", action, name, False)
+            assert "external data" in prompt
+            assert "unknown menu placement" in prompt
+            assert "direct online source" in prompt
+    for prompt in (
+        bounded_review.author_instructions(),
+        bounded_review.REVIEW,
+        design_plan.AUTHOR_INSTRUCTIONS,
+        design_plan.REVIEW_INSTRUCTIONS,
+        desktop_review.EXISTING_REVIEW,
+        plan_revision.REVIEW_INSTRUCTIONS,
+        revision_edits.EDIT_INSTRUCTIONS,
+    ):
+        assert "fresh install" in prompt
+        assert "offline" in prompt
+        assert "fixtures alone" in prompt
